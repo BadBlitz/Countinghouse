@@ -20,7 +20,7 @@
     <ApplicationIcon>wwwroot\favicon.ico</ApplicationIcon>
     <!-- The release version. Merging to main publishes whatever this says, so bump it on develop
          before the merge; an unbumped merge is skipped rather than overwriting a release. -->
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
   </PropertyGroup>
 
   <!-- The Razor SDK's implicit-using set is narrower than the Web SDK's, so these need to be
