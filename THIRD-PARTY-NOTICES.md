@@ -90,7 +90,7 @@ Notes:
 
 - `Velopack`: MIT, Copyright (c) Velopack Ltd.
 - `Microsoft.Web.WebView2`: BSD 3-Clause, Copyright (C) Microsoft Corporation
-- `SourceGear.sqlite3`: the SQLite library itself, public domain
+- `SQLite`: the SQLite library itself, built by SourceGear, public domain
 
 ## Licence texts
 
