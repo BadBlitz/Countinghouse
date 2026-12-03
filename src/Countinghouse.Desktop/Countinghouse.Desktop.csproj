@@ -20,7 +20,7 @@
     <ApplicationIcon>wwwroot\favicon.ico</ApplicationIcon>
     <!-- The release version. Merging to main publishes whatever this says, so bump it on develop
          before the merge; an unbumped merge is skipped rather than overwriting a release. -->
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
   </PropertyGroup>
 
   <!-- The Razor SDK's implicit-using set is narrower than the Web SDK's, so these need to be
@@ -36,12 +36,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Wpf" Version="10.0.101" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Wpf" Version="10.0.130" />
     <!-- Not pulled in automatically here the way a Web SDK project's framework reference would. -->
-    <PackageReference Include="Microsoft.AspNetCore.DataProtection" Version="10.0.12" />
-    <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.12" />
+    <PackageReference Include="Microsoft.AspNetCore.DataProtection" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.15" />
     <!-- Installer and self-update from GitHub Releases. Keep in step with vpk in dotnet-tools.json. -->
-    <PackageReference Include="Velopack" Version="1.2.158" />
+    <PackageReference Include="Velopack" Version="1.2.161" />
   </ItemGroup>
 
   <!-- App.xaml as a Page rather than the ApplicationDefinition, so WPF generates no Main and
@@ -56,6 +56,13 @@
        virtual host, so both must exist there for real rather than only in obj. -->
   <ItemGroup>
     <Content Update="wwwroot\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- GPL-3.0 asks that the licence travel with every copy, and the licences of the bundled
+       components ask the same of their notices, so both ship beside the executable. -->
+  <ItemGroup>
+    <None Include="..\..\LICENSE" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- The Razor SDK writes Countinghouse.styles.css into obj and expects a web host to serve it from
