@@ -19,3 +19,10 @@ updates:
       dotnet-servicing:
         patterns:
           - "Microsoft.*"
+        update-types:
+          - "minor"
+          - "patch"
+    # Moving to a new .NET major version is a deliberate decision, not a servicing bump.
+    ignore:
+      - dependency-name: "Microsoft.*"
+        update-types: ["version-update:semver-major"]
