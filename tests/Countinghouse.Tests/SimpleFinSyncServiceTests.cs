@@ -661,4 +661,106 @@ public class SimpleFinSyncServiceTests : IDisposable
         Assert.Null(check.Transactions.First(t => t.AccountId == accountId).CategoryId);
     }
 
+    // --- history guesses on sync ---
+
+    private async Task<int> AddCategoryAsync(string name)
+    {
+        await using var db = _db.CreateDbContext();
+        var category = new Category { Name = name, CategoryType = CategoryType.Expense };
+        db.Categories.Add(category);
+        await db.SaveChangesAsync();
+        return category.Id;
+    }
+
+    // Hand-filed history for a payee, dated before anything the sync sends.
+    private async Task AddFiledHistoryAsync(int accountId, string payee, int categoryId, int count = 3)
+    {
+        await using var db = _db.CreateDbContext();
+        for (var i = 0; i < count; i++)
+        {
+            db.Transactions.Add(new Transaction
+            {
+                AccountId = accountId, Payee = payee, Amount = -10m,
+                PostedDate = new DateOnly(2026, 6, 1).AddDays(i),
+                CategoryId = categoryId, CategorySource = CategorySource.User,
+            });
+        }
+        await db.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task SyncFillsNewRowsFromHistory()
+    {
+        var (connectionId, accountId) = await SeedAsync();
+        var dining = await AddCategoryAsync("Dining");
+        await AddFiledHistoryAsync(accountId, "Sample Txn-1", dining);
+
+        var result = await ServiceFor(Response("remote-1", 500m,
+            Txn("TXN-1", 2026, 8, 10, -25.50m),
+            Txn("TXN-2", 2026, 8, 11, -4m))).SyncConnectionAsync(connectionId);
+
+        Assert.Equal(1, result.Accounts[0].HistoryCategorized);
+        Assert.Equal(0, result.Accounts[0].AutoCategorized);
+        await using var db = _db.CreateDbContext();
+        var guessed = db.Transactions.First(t => t.ExternalId == "TXN-1");
+        Assert.Equal(dining, guessed.CategoryId);
+        Assert.Equal(CategorySource.History, guessed.CategorySource);
+        Assert.Equal(1.0, guessed.CategoryConfidence);
+        Assert.Equal(3, guessed.CategoryEvidenceCount);
+        Assert.False(guessed.IsUserModified);
+        // No history for this payee: it stays uncategorized and on the uncategorized page.
+        Assert.Null(db.Transactions.First(t => t.ExternalId == "TXN-2").CategoryId);
+    }
+
+    [Fact]
+    public async Task SyncRuleBeatsHistory()
+    {
+        var (connectionId, accountId) = await SeedAsync();
+        var groceries = await AddRuleAsync("SAMPLE", CategoryRuleMatch.Contains);
+        var dining = await AddCategoryAsync("Dining");
+        await AddFiledHistoryAsync(accountId, "SAMPLE TXN-1", dining);
+
+        var result = await ServiceFor(Response("remote-1", 500m, Txn("TXN-1", 2026, 8, 10, -25.50m)))
+            .SyncConnectionAsync(connectionId);
+
+        Assert.Equal(1, result.Accounts[0].AutoCategorized);
+        Assert.Equal(0, result.Accounts[0].HistoryCategorized);
+        await using var db = _db.CreateDbContext();
+        var row = db.Transactions.First(t => t.ExternalId == "TXN-1");
+        Assert.Equal(groceries, row.CategoryId);
+        Assert.Equal(CategorySource.Rule, row.CategorySource);
+    }
+
+    // The update path never writes CategoryId, for guesses as for rules: a row that arrived
+    // before there was any history to go on stays as it is, and so does anything not in the feed.
+    [Fact]
+    public async Task SyncHistoryPassTouchesInsertedRowsOnly()
+    {
+        var (connectionId, accountId) = await SeedAsync();
+        var json = Response("remote-1", 500m, Txn("TXN-1", 2026, 8, 10, -25.50m));
+        await ServiceFor(json).SyncConnectionAsync(connectionId);
+
+        var dining = await AddCategoryAsync("Dining");
+        await AddFiledHistoryAsync(accountId, "SAMPLE TXN-1", dining);
+        int manualId;
+        await using (var seed = _db.CreateDbContext())
+        {
+            var manual = new Transaction
+            {
+                AccountId = accountId, Payee = "SAMPLE TXN-1", Amount = -3m,
+                PostedDate = new DateOnly(2026, 8, 9),
+            };
+            seed.Transactions.Add(manual);
+            await seed.SaveChangesAsync();
+            manualId = manual.Id;
+        }
+
+        var result = await ServiceFor(json).SyncConnectionAsync(connectionId);
+
+        Assert.Equal(1, result.Accounts[0].Updated);
+        Assert.Equal(0, result.Accounts[0].HistoryCategorized);
+        await using var db = _db.CreateDbContext();
+        Assert.Null(db.Transactions.First(t => t.ExternalId == "TXN-1").CategoryId);
+        Assert.Null(db.Transactions.First(t => t.Id == manualId).CategoryId);
+    }
 }

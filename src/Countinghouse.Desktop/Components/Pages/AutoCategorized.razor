@@ -1,0 +1,151 @@
+@page "/transactions/auto-categorized"
+@inject TransactionService TransactionService
+@inject CategoryService CategoryService
+
+<PageTitle>Review auto categories - Countinghouse</PageTitle>
+
+<h1>Review auto categories</h1>
+
+<p class="text-muted">
+    Categories filled in from how you've filed the same payee before, rather than chosen by you or
+    by a <a href="settings/rules">rule</a>. Each was at least
+    @HistoryCategorizer.MinShare.ToString("P0") of that payee's past transactions. Confirm the ones
+    that are right, or pick the right category; either way it becomes yours and stops being marked.
+</p>
+
+@if (rows is null)
+{
+    <p><em>Loading...</em></p>
+}
+else if (rows.Count == 0)
+{
+    <div class="alert alert-success py-2">
+        Nothing to review. Guesses appear here after a sync, or after "Categorize from history" on the
+        <a href="transactions/uncategorized">uncategorized</a> page.
+    </div>
+}
+else
+{
+    <div class="d-flex align-items-baseline gap-3 mb-3">
+        <button class="btn btn-sm btn-primary" @onclick="ConfirmAllAsync" disabled="@(busy || Unreviewed.Count == 0)">
+            Confirm all shown
+        </button>
+        <span class="text-muted small">
+            @total waiting for review@(rows.Count < total ? $", newest {rows.Count} shown" : "")
+        </span>
+    </div>
+
+    <table class="table table-sm table-hover align-middle">
+        <thead>
+            <tr>
+                <th>Date</th>
+                <th>Account</th>
+                <th>Payee</th>
+                <th class="text-end">Amount</th>
+                <th style="width: 16rem;">Category</th>
+                <th class="text-end" title="Share of this payee's past transactions filed under this category">Confidence</th>
+                <th class="text-end" title="Past transactions the share was measured over">Based on</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var txn in rows)
+            {
+                <tr class="@(reviewed.Contains(txn.Id) ? "table-success" : "")">
+                    <td>@txn.PostedDate.ToString("M/d/yyyy")</td>
+                    <td><a href="accounts/@txn.AccountId">@txn.Account?.Name</a></td>
+                    <td>@txn.Payee</td>
+                    <td class="text-end @(txn.Amount < 0 ? "text-danger" : "")">@txn.Amount.ToString("C2")</td>
+                    <td>
+                        <select class="form-select form-select-sm"
+                                value="@(txn.CategoryId?.ToString() ?? "")"
+                                @onchange="e => ChangeAsync(txn, e.Value?.ToString())">
+                            @foreach (var category in categories)
+                            {
+                                <option value="@category.Id">@category.FullName</option>
+                            }
+                        </select>
+                    </td>
+                    <td class="text-end">@(txn.CategoryConfidence?.ToString("P0") ?? "—")</td>
+                    <td class="text-end text-muted">@(txn.CategoryEvidenceCount?.ToString() ?? "—")</td>
+                    <td class="text-nowrap small">
+                        @if (reviewed.Contains(txn.Id))
+                        {
+                            <span class="text-success">&#x2713; @(changed.Contains(txn.Id) ? "changed" : "confirmed")</span>
+                        }
+                        else
+                        {
+                            <button class="btn btn-sm btn-outline-primary" @onclick="() => ConfirmAsync(txn)" disabled="@busy">
+                                Confirm
+                            </button>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+
+    @if (rows.Count >= Limit)
+    {
+        <p class="text-muted small">Showing the newest @Limit. Review some and reload for the rest.</p>
+    }
+}
+
+@code {
+    private const int Limit = 500;
+
+    private List<Transaction>? rows;
+    private List<Category> categories = [];
+    private int total;
+    private bool busy;
+
+    // Rows handled during this visit stay on the page, as on the uncategorized page, so a
+    // mis-click is visible and can be put right without a reload.
+    private readonly HashSet<int> reviewed = [];
+    private readonly HashSet<int> changed = [];
+
+    private List<int> Unreviewed => rows?.Where(t => !reviewed.Contains(t.Id)).Select(t => t.Id).ToList() ?? [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        categories = await CategoryService.GetCategoriesAsync();
+        rows = await TransactionService.GetHistoryGuessesAsync(Limit);
+        total = await TransactionService.CountHistoryGuessesAsync();
+    }
+
+    private async Task ConfirmAsync(Transaction txn)
+    {
+        await TransactionService.ConfirmGuessesAsync([txn.Id]);
+        reviewed.Add(txn.Id);
+        total = await TransactionService.CountHistoryGuessesAsync();
+    }
+
+    // Picking a different category, or picking the same one again after a change, records it as
+    // the user's choice; SetCategoryAsync never marks the row user-modified.
+    private async Task ChangeAsync(Transaction txn, string? value)
+    {
+        if (!int.TryParse(value, out var categoryId))
+            return;
+        await TransactionService.SetCategoryAsync(txn.Id, categoryId);
+        txn.AssignCategory(categoryId, CategorySource.User);
+        reviewed.Add(txn.Id);
+        changed.Add(txn.Id);
+        total = await TransactionService.CountHistoryGuessesAsync();
+    }
+
+    private async Task ConfirmAllAsync()
+    {
+        busy = true;
+        try
+        {
+            var ids = Unreviewed;
+            await TransactionService.ConfirmGuessesAsync(ids);
+            reviewed.UnionWith(ids);
+            total = await TransactionService.CountHistoryGuessesAsync();
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

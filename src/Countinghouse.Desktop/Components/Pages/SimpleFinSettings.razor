@@ -152,8 +152,15 @@ else
                                         @if (account.AutoCategorized > 0)
                                         {
                                             <span class="text-muted small" title="Filled in by a categorization rule">
-                                                (@account.AutoCategorized categorized)
+                                                (@account.AutoCategorized by rule)
                                             </span>
+                                        }
+                                        @if (account.HistoryCategorized > 0)
+                                        {
+                                            <a class="text-muted small" href="transactions/auto-categorized"
+                                               title="Guessed from how you've filed the same payee; marked auto until you confirm them">
+                                                (@account.HistoryCategorized from history)
+                                            </a>
                                         }
                                     </td>
                                     <td class="text-end">@account.Updated</td>

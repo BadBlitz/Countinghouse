@@ -314,6 +314,7 @@ public class ReconciliationService(IDbContextFactory<CountinghouseContext> facto
                 Payee = AccountService.AdjustmentCategoryName,
                 Memo = $"Reconciliation adjustment, statement ending {session.StatementEndDate:yyyy-MM-dd}",
                 CategoryId = category.Id,
+                CategorySource = CategorySource.User,
                 ClearedStatus = ClearedStatus.Reconciled,
                 Source = TransactionSource.Manual,
                 ReconciliationSessionId = session.Id,

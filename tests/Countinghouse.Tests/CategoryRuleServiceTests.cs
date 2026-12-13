@@ -174,6 +174,7 @@ public class CategoryRuleServiceTests : IDisposable
         Assert.Equal(2, result.Updated);
         await using var db = _db.CreateDbContext();
         Assert.All(await db.Transactions.ToListAsync(), t => Assert.Equal(groceries, t.CategoryId));
+        Assert.All(await db.Transactions.ToListAsync(), t => Assert.Equal(CategorySource.Rule, t.CategorySource));
     }
 
     // The invariant that matters most: a category the user picked outranks any rule.
@@ -329,6 +330,47 @@ public class CategoryRuleServiceTests : IDisposable
 
         Assert.Equal(1, suggestion.WouldCategorize);
     }
+    // Quicken's spelling in the history, the feed's in the register. The rule is Exact on the
+    // spelling it would actually fix, not on the history's.
+    [Fact]
+    public async Task Suggest_GroupsHistoryByNormalizedPayee()
+    {
+        var groceries = await AddCategoryAsync("Groceries");
+        var account = await AddAccountAsync();
+        await AddTransactionAsync(account, "Grocerly", groceries);
+        await AddTransactionAsync(account, "Grocerly", groceries);
+        await AddTransactionAsync(account, "GROCERLY #0123 SOMETOWN OH", null);
+        await AddTransactionAsync(account, "GROCERLY #0123 SOMETOWN OH", null);
+        await AddTransactionAsync(account, "GROCERLY #0456 OTHERVILLE PA", null);
+
+        var suggestion = Assert.Single(await _service.SuggestFromHistoryAsync());
+
+        Assert.Equal("GROCERLY #0123 SOMETOWN OH", suggestion.Payee);
+        Assert.Equal(groceries, suggestion.CategoryId);
+        Assert.Equal(2, suggestion.HistoricalCount);
+        Assert.Equal(2, suggestion.WouldCategorize);
+    }
+
+    // A rule mined from the app's own guesses would launder them into something unmarked.
+    [Fact]
+    public async Task Suggest_IgnoresHistoryGuessesAsEvidence()
+    {
+        var groceries = await AddCategoryAsync("Groceries");
+        var account = await AddAccountAsync();
+        await using (var db = _db.CreateDbContext())
+        {
+            db.Transactions.Add(new Transaction
+            {
+                AccountId = account, Payee = "Grocerly", CategoryId = groceries, Amount = -10m,
+                PostedDate = new DateOnly(2026, 8, 1), CategorySource = CategorySource.History,
+            });
+            await db.SaveChangesAsync();
+        }
+        await AddTransactionAsync(account, "Grocerly", null);
+
+        Assert.Empty(await _service.SuggestFromHistoryAsync());
+    }
+
     // --- recency weighting ---
 
     private static readonly DateOnly Today = new(2026, 8, 27);

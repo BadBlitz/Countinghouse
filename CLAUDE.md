@@ -12,8 +12,8 @@ storage, no authentication.
 
 Built so far: accounts and manual entry, QIF import, reconciliation (including against the synced
 balance), SimpleFIN sync, balance snapshots, the net-worth and spending-by-category reports, the
-register balance check, feed-health monitoring, categorization rules, backups, and the installer
-with self-update.
+register balance check, feed-health monitoring, categorization rules and history guesses, backups,
+and the installer with self-update.
 
 ## No personal data in the repo
 
@@ -343,15 +343,50 @@ sync, and refuses clearly when the account isn't eligible.
   column.
 - `SuggestFromHistoryAsync` mines the categorized history for each payee's dominant category and
   proposes; it never applies. It only suggests payees that would fix something currently
-  uncategorized, and skips payees an existing rule covers.
-- Confidence is measured over the last `RecentWindowMonths` (36), falling back to all history
-  below `MinRecentRows` (5). A payee's filing can drift over the years, and `DivergesFromHistory`
-  flags that. All counts are shown, and small samples are highlighted.
-- Payees that genuinely vary per purchase should get **no rule**. Left blank, they show up on
-  `/transactions/uncategorized`. A rule would silently misfile a share of them, with nothing
-  marking which.
+  uncategorized, and skips payees an existing rule covers. History is grouped by
+  `PayeeNormalizer`'s key; the suggested Exact rule uses the raw spelling most common among the
+  rows it would fix.
+- Confidence is measured over the last `CategoryEvidence.RecentWindowMonths` (36), falling back to
+  all history below `MinRecentRows` (5). A payee's filing can drift over the years, and
+  `DivergesFromHistory` flags that. All counts are shown, and small samples are highlighted.
+- Payees that genuinely vary per purchase should get **no rule**. A rule is unmarked, so it would
+  silently misfile a share of them. The history pass below may still guess them, because a guess
+  is marked and only made when the filing is lopsided; the rest stay blank on
+  `/transactions/uncategorized`.
 - `TransactionService.SetCategoryAsync` skips `UpdateTransactionAsync` on purpose. A category
   can't move a balance, and it must not set `IsUserModified`.
+
+### Where a category came from
+
+`Transaction.CategorySource` is `None`, `User`, `Import`, `Rule` or `History`, and every write site
+sets it (`Transaction.AssignCategory` clears the guess figures with it). `None` exactly when
+`CategoryId` is null. Rows that predate the column were back-filled as `Import` (with a batch id)
+or `User`; old rule-filled rows can't be told apart and count as `User`.
+
+### History guesses
+
+`HistoryCategorizer` fills a blank category from the user's own filing of the same payee.
+
+- **Order on a row: user choice, then rule, then history.** It writes `CategoryId == null` rows
+  only, and skips rows an enabled rule matches (they're waiting for the rules to run).
+- **Guesses are never evidence.** Evidence is every categorized row whose source isn't `History`.
+  Counted, guesses would vote for themselves and drift.
+- **The bar is high:** the dominant category must hold `MinShare` (80%) of the evidence, over at
+  least `MinSamples` (3) rows, using the same recent-window rule as suggestions. Below that it's a
+  tossup and the row stays uncategorized.
+- **Transfers aren't guessed.** A payee whose dominant category is a `Transfer` is left blank
+  and counted apart. The normalizer strips the account number from "Transfer to ####", so the
+  evidence pools every account's transfers, and transfers belong to transfer matching.
+- Evidence is grouped by `PayeeNormalizer.Normalize`, which strips processor prefixes, store
+  numbers, and a trailing state (plus the city, only when a store number precedes it). It's
+  conservative on purpose: stripping too much merges merchants.
+- **Every guess is marked.** The row stores `CategoryConfidence` and `CategoryEvidenceCount`; the
+  register and the uncategorized page show a muted "auto" marker, and
+  `/transactions/auto-categorized` lists guesses to confirm or change. Either makes the category
+  `User`. Changing a guessed row's memo or amount leaves it a guess.
+- The sync runs it on newly inserted rows only, after rules (`HistoryCategorized` beside
+  `AutoCategorized`). The update path never writes `CategoryId`. "Categorize from history" on the
+  uncategorized page is the backfill, with a preview count first.
 
 ## Reports
 

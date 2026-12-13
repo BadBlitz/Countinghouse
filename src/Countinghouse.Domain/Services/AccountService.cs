@@ -76,6 +76,7 @@ public class AccountService(IDbContextFactory<CountinghouseContext> factory)
                 PostedDate = asOf,
                 Payee = AdjustmentCategoryName,
                 CategoryId = category.Id,
+                CategorySource = CategorySource.User,
                 ClearedStatus = ClearedStatus.Cleared,
                 Source = TransactionSource.Manual,
             });
