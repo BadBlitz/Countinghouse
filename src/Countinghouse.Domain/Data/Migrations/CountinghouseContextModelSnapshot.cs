@@ -15,7 +15,7 @@ namespace Countinghouse.Domain.Data.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.9");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.15");
 
             modelBuilder.Entity("Countinghouse.Domain.Entities.Account", b =>
                 {
@@ -280,7 +280,16 @@ namespace Countinghouse.Domain.Data.Migrations
                     b.Property<decimal>("Amount")
                         .HasColumnType("TEXT");
 
+                    b.Property<double?>("CategoryConfidence")
+                        .HasColumnType("REAL");
+
+                    b.Property<int?>("CategoryEvidenceCount")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int?>("CategoryId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("CategorySource")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("CheckNumber")

@@ -17,6 +17,10 @@ public sealed record AccountSyncResult
     // Newly-inserted rows a category rule filled in. Reported so the rules are visibly doing
     // something; a rule that never fires should look like dead weight, not like success.
     public int AutoCategorized { get; init; }
+
+    // Newly-inserted rows no rule matched that the history pass filled in. Kept apart from
+    // AutoCategorized because these are guesses, marked for review, and a rule is not.
+    public int HistoryCategorized { get; init; }
     public decimal Balance { get; init; }
     public DateOnly? Cutoff { get; init; }
 
@@ -52,6 +56,11 @@ public sealed record ConnectionSyncResult
 
     public string? FailureMessage { get; init; }
     public bool RequiresRelink { get; init; }
+
+    // Set when the history pass failed after the sync itself succeeded. A guess is an extra, so
+    // its failure must not cost the sync; it's reported so the rows don't sit uncategorized with
+    // no explanation, and the backfill on the uncategorized page can fill them in later.
+    public string? HistoryError { get; init; }
     public bool Succeeded => FailureMessage is null;
 }
 
@@ -111,6 +120,7 @@ public sealed class SimpleFinSyncService(
             .ToListAsync(cancellationToken);
 
         var results = new List<AccountSyncResult>();
+        var inserted = new List<Transaction>();
         var unmapped = new List<string>();
 
         foreach (var remoteAccount in remote.Accounts)
@@ -125,7 +135,10 @@ public sealed class SimpleFinSyncService(
             var cutoff = cutoffs.FirstOrDefault(c => c.AccountId == account.Id)
                          ?? new AccountCutoff(account.Id, remoteAccount.Id, null, null);
 
-            results.Add(await SyncAccountAsync(db, account, remoteAccount, cutoff, rules, today, cancellationToken));
+            var (result, newRows) = await SyncAccountAsync(
+                db, account, remoteAccount, cutoff, rules, today, cancellationToken);
+            results.Add(result);
+            inserted.AddRange(newRows);
         }
 
         AttributeErrors(localAccounts, remote);
@@ -135,6 +148,28 @@ public sealed class SimpleFinSyncService(
         connection.LastSyncErrorMessage = remote.Errors.Count > 0 ? string.Join("; ", remote.Errors) : null;
         await db.SaveChangesAsync(cancellationToken);
 
+        // One history pass for the whole run, after every account's rules have been applied, and
+        // over the rows inserted just now only. Existing rows are never re-categorized by a sync,
+        // the same as with rules. It runs after the sync is recorded, so a failure here can't
+        // leave new rows in the register with the connection still showing the previous sync.
+        string? historyError = null;
+        try
+        {
+            var history = await HistoryCategorizer.ApplyAsync(
+                db, rules, inserted.Select(t => t.Id), today, cancellationToken);
+            var perAccount = history.Guesses.GroupBy(g => g.AccountId)
+                .ToDictionary(g => g.Key, g => g.Count());
+            for (var i = 0; i < results.Count; i++)
+            {
+                if (perAccount.TryGetValue(results[i].AccountId, out var count))
+                    results[i] = results[i] with { HistoryCategorized = count };
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            historyError = ex.Message;
+        }
+
         return new ConnectionSyncResult
         {
             ConnectionId = connectionId,
@@ -142,10 +177,11 @@ public sealed class SimpleFinSyncService(
             Accounts = results,
             RemoteErrors = remote.Errors,
             UnmappedRemoteAccounts = unmapped,
+            HistoryError = historyError,
         };
     }
 
-    private static async Task<AccountSyncResult> SyncAccountAsync(
+    private static async Task<(AccountSyncResult Result, List<Transaction> Inserted)> SyncAccountAsync(
         CountinghouseContext db,
         Account account,
         SimpleFinAccount remoteAccount,
@@ -155,15 +191,16 @@ public sealed class SimpleFinSyncService(
         CancellationToken cancellationToken)
     {
         if (!account.SyncsTransactions)
-            return await SyncBalanceOnlyAsync(db, account, remoteAccount, cancellationToken);
+            return (await SyncBalanceOnlyAsync(db, account, remoteAccount, cancellationToken), []);
 
         var externalIds = remoteAccount.Transactions.Select(t => t.Id).ToList();
         var existing = await db.Transactions
             .Where(t => t.AccountId == account.Id && t.ExternalId != null && externalIds.Contains(t.ExternalId))
             .ToDictionaryAsync(t => t.ExternalId!, cancellationToken);
 
-        int inserted = 0, updated = 0, skipped = 0, protectedCount = 0;
+        int updated = 0, skipped = 0, protectedCount = 0;
         var appliedRuleIds = new List<int>();
+        var newRows = new List<Transaction>();
 
         foreach (var remoteTransaction in remoteAccount.Transactions)
         {
@@ -206,7 +243,7 @@ public sealed class SimpleFinSyncService(
             if (matched is not null)
                 appliedRuleIds.Add(matched.Id);
 
-            db.Transactions.Add(new Transaction
+            var newRow = new Transaction
             {
                 AccountId = account.Id,
                 Amount = remoteTransaction.Amount,
@@ -219,8 +256,10 @@ public sealed class SimpleFinSyncService(
                 ExternalId = remoteTransaction.Id,
                 ImportBatchId = null,
                 CategoryId = matched?.CategoryId,
-            });
-            inserted++;
+                CategorySource = matched is null ? CategorySource.None : CategorySource.Rule,
+            };
+            db.Transactions.Add(newRow);
+            newRows.Add(newRow);
         }
 
         // Balances for synced accounts come straight from the API and are never derived from the
@@ -243,11 +282,11 @@ public sealed class SimpleFinSyncService(
         // Balance-only accounts never reach here, so a gap is always meaningful when reported.
         var gap = cutoff.UnreachableGap(today);
 
-        return new AccountSyncResult
+        return (new AccountSyncResult
         {
             AccountId = account.Id,
             AccountName = account.Name,
-            Inserted = inserted,
+            Inserted = newRows.Count,
             Updated = updated,
             AutoCategorized = appliedRuleIds.Count,
             SkippedBeforeCutoff = skipped,
@@ -256,7 +295,7 @@ public sealed class SimpleFinSyncService(
             Cutoff = cutoff.LastImportedDate,
             UnreachableFrom = gap?.From,
             UnreachableTo = gap?.To,
-        };
+        }, newRows);
     }
 
     // Takes the balance and discards any transactions the account picked up before it became

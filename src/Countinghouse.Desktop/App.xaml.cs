@@ -60,6 +60,7 @@ public partial class App : Application
         services.AddScoped<TransactionService>();
         services.AddScoped<CategoryService>();
         services.AddScoped<CategoryRuleService>();
+        services.AddScoped<HistoryCategorizer>();
         services.AddScoped<ReconciliationService>();
         services.AddScoped<QifImportService>();
         services.AddScoped<ReportService>();

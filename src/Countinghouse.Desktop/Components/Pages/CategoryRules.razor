@@ -116,9 +116,9 @@ else
     <p class="text-muted small">
         Ordered by how many uncategorized transactions each would fix right now. Confidence is how
         consistently you file that payee under one category over the last
-        @(CategoryRuleService.RecentWindowMonths / 12) years — recent filing predicts the next
+        @(CategoryEvidence.RecentWindowMonths / 12) years — recent filing predicts the next
         transaction better than a twenty-year average does. Below
-        @CategoryRuleService.MinRecentRows recent rows it falls back to all of history and says so.
+        @CategoryEvidence.MinRecentRows recent rows it falls back to all of history and says so.
         Anything well under 100% is a payee you genuinely split across categories; a
         <span class="text-warning-emphasis fw-semibold">highlighted</span> all-time figure means
         your recent filing has drifted away from it, which is the clearest sign not to automate it.

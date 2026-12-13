@@ -20,8 +20,10 @@ nothing listening on your network. Your data lives in a local SQLite file and go
   aimed at hobbyist finance apps. Access URLs are encrypted at rest.
 - **Reconciliation** — tick transactions against a statement, with the outstanding-check handling
   and adjusting-entry behavior you'd expect from Quicken.
-
-A spending-by-category report is built; a net-worth-over-time report is next.
+- **Auto-categorization** — categorization rules you write, plus guesses from your own history
+  for payees you've filed consistently. Every guess is marked and can be confirmed or changed on
+  its own review page; nothing overwrites a category you chose.
+- **Reports** — spending by category over any date range, and net worth month by month.
 
 ## What it deliberately doesn't do
 
