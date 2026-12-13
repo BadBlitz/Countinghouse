@@ -56,6 +56,11 @@ public sealed record ConnectionSyncResult
 
     public string? FailureMessage { get; init; }
     public bool RequiresRelink { get; init; }
+
+    // Set when the history pass failed after the sync itself succeeded. A guess is an extra, so
+    // its failure must not cost the sync; it's reported so the rows don't sit uncategorized with
+    // no explanation, and the backfill on the uncategorized page can fill them in later.
+    public string? HistoryError { get; init; }
     public bool Succeeded => FailureMessage is null;
 }
 
@@ -136,13 +141,22 @@ public sealed class SimpleFinSyncService(
             inserted.AddRange(newRows);
         }
 
+        AttributeErrors(localAccounts, remote);
+
+        connection.LastSyncAt = DateTime.Now;
+        connection.LastSyncStatus = remote.Errors.Count > 0 ? "PartialSuccess" : "Success";
+        connection.LastSyncErrorMessage = remote.Errors.Count > 0 ? string.Join("; ", remote.Errors) : null;
+        await db.SaveChangesAsync(cancellationToken);
+
         // One history pass for the whole run, after every account's rules have been applied, and
         // over the rows inserted just now only. Existing rows are never re-categorized by a sync,
-        // the same as with rules.
-        var history = await HistoryCategorizer.ApplyAsync(
-            db, rules, inserted.Select(t => t.Id), today, cancellationToken);
-        if (history.Categorized > 0)
+        // the same as with rules. It runs after the sync is recorded, so a failure here can't
+        // leave new rows in the register with the connection still showing the previous sync.
+        string? historyError = null;
+        try
         {
+            var history = await HistoryCategorizer.ApplyAsync(
+                db, rules, inserted.Select(t => t.Id), today, cancellationToken);
             var perAccount = history.Guesses.GroupBy(g => g.AccountId)
                 .ToDictionary(g => g.Key, g => g.Count());
             for (var i = 0; i < results.Count; i++)
@@ -151,13 +165,10 @@ public sealed class SimpleFinSyncService(
                     results[i] = results[i] with { HistoryCategorized = count };
             }
         }
-
-        AttributeErrors(localAccounts, remote);
-
-        connection.LastSyncAt = DateTime.Now;
-        connection.LastSyncStatus = remote.Errors.Count > 0 ? "PartialSuccess" : "Success";
-        connection.LastSyncErrorMessage = remote.Errors.Count > 0 ? string.Join("; ", remote.Errors) : null;
-        await db.SaveChangesAsync(cancellationToken);
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            historyError = ex.Message;
+        }
 
         return new ConnectionSyncResult
         {
@@ -166,6 +177,7 @@ public sealed class SimpleFinSyncService(
             Accounts = results,
             RemoteErrors = remote.Errors,
             UnmappedRemoteAccounts = unmapped,
+            HistoryError = historyError,
         };
     }
 

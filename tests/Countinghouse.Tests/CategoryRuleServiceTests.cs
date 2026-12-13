@@ -464,4 +464,77 @@ public class CategoryRuleServiceTests : IDisposable
         Assert.False(suggestion.DivergesFromHistory);
     }
 
+    // --- rules and history guesses ---
+
+    private async Task<int> AddGuessAsync(int accountId, string payee, int categoryId)
+    {
+        await using var db = _db.CreateDbContext();
+        var row = new Transaction
+        {
+            AccountId = accountId, Payee = payee, Amount = -10m, PostedDate = new DateOnly(2026, 8, 1),
+        };
+        row.AssignGuess(categoryId, 0.9, 10);
+        db.Transactions.Add(row);
+        await db.SaveChangesAsync();
+        return row.Id;
+    }
+
+    // Rule beats guess, even when the guess came first: otherwise a rule written after a backfill
+    // would leave every older row on the guess and the register would disagree with itself.
+    [Fact]
+    public async Task ApplyAllAsync_ReplacesHistoryGuesses()
+    {
+        var groceries = await AddCategoryAsync("Groceries");
+        var dining = await AddCategoryAsync("Dining");
+        var account = await AddAccountAsync();
+        var guessed = await AddGuessAsync(account, "Grocerly", dining);
+        await _service.CreateAsync("Grocerly", CategoryRuleMatch.Exact, groceries);
+
+        var result = await _service.ApplyAllAsync();
+
+        Assert.Equal(1, result.Updated);
+        await using var db = _db.CreateDbContext();
+        var row = await db.Transactions.FirstAsync(t => t.Id == guessed);
+        Assert.Equal(groceries, row.CategoryId);
+        Assert.Equal(CategorySource.Rule, row.CategorySource);
+        Assert.Null(row.CategoryConfidence);
+        Assert.Null(row.CategoryEvidenceCount);
+    }
+
+    [Fact]
+    public async Task ApplyAllAsync_StillLeavesTheUsersChoiceAlone()
+    {
+        var groceries = await AddCategoryAsync("Groceries");
+        var dining = await AddCategoryAsync("Dining");
+        var account = await AddAccountAsync();
+        await using (var seed = _db.CreateDbContext())
+        {
+            var row = new Transaction { AccountId = account, Payee = "Grocerly", Amount = -10m, PostedDate = new DateOnly(2026, 8, 1) };
+            row.AssignCategory(dining, CategorySource.User);
+            seed.Transactions.Add(row);
+            await seed.SaveChangesAsync();
+        }
+        await _service.CreateAsync("Grocerly", CategoryRuleMatch.Exact, groceries);
+
+        await _service.ApplyAllAsync();
+
+        await using var db = _db.CreateDbContext();
+        Assert.Equal(dining, (await db.Transactions.SingleAsync()).CategoryId);
+    }
+
+    // After a backfill the surest payees are guessed rather than blank; they're still the best
+    // rule candidates, so they must still be suggested.
+    [Fact]
+    public async Task Suggest_CountsGuessedRowsAsStillWaiting()
+    {
+        var groceries = await AddCategoryAsync("Groceries");
+        var account = await AddAccountAsync();
+        await AddTransactionAsync(account, "Grocerly", groceries);
+        await AddGuessAsync(account, "Grocerly", groceries);
+
+        var suggestion = Assert.Single(await _service.SuggestFromHistoryAsync());
+
+        Assert.Equal(1, suggestion.WouldCategorize);
+        Assert.Equal(1, suggestion.HistoricalCount);
+    }
 }

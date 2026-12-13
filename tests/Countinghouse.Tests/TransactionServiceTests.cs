@@ -372,4 +372,41 @@ public class TransactionServiceTests : IDisposable
         Assert.Equal(CategorySource.History, row.CategorySource);
         Assert.Equal(0.9, row.CategoryConfidence);
     }
+
+    [Fact]
+    public async Task SetCategoryAsync_ReportsARowThatNoLongerExists()
+    {
+        var groceries = await AddCategoryAsync("Groceries");
+
+        Assert.False(await _transactions.SetCategoryAsync(12345, groceries));
+    }
+
+    // --- AssignCategory keeps the source honest ---
+
+    [Fact]
+    public void AssignCategory_RefusesAGuess()
+    {
+        var txn = new Transaction();
+        Assert.Throws<ArgumentException>(() => txn.AssignCategory(1, CategorySource.History));
+    }
+
+    [Fact]
+    public void AssignCategory_RefusesACategoryWithNoSource()
+    {
+        var txn = new Transaction();
+        Assert.Throws<ArgumentException>(() => txn.AssignCategory(1, CategorySource.None));
+    }
+
+    [Fact]
+    public void AssignCategory_ClearingAlwaysMeansNone()
+    {
+        var txn = new Transaction();
+        txn.AssignGuess(1, 0.9, 10);
+
+        txn.AssignCategory(null, CategorySource.User);
+
+        Assert.Equal(CategorySource.None, txn.CategorySource);
+        Assert.Null(txn.CategoryConfidence);
+        Assert.Null(txn.CategoryEvidenceCount);
+    }
 }

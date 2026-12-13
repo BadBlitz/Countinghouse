@@ -38,7 +38,8 @@
                 else
                 {
                     <p class="mb-2">
-                        Would categorize <strong>@preview.Categorized</strong> of @preview.Considered;
+                        Across all accounts, would categorize <strong>@preview.Categorized</strong>
+                        of @preview.Considered;
                         @preview.Left @(preview.Left == 1 ? "is a tossup or has" : "are tossups or have") too little history.
                         @if (preview.Transfers > 0)
                         {
@@ -57,7 +58,7 @@
                     </p>
                     <p class="text-muted small mb-2">
                         Each one is marked <span class="guess-marker ms-0">auto</span> until you confirm
-                        it, and nothing you've already categorized is touched.
+                        or change it, and nothing you've already categorized is touched.
                     </p>
                 }
                 <button class="btn btn-sm btn-primary" @onclick="ApplyHistoryAsync"
@@ -208,7 +209,12 @@ else
     private async Task AssignAsync(Transaction txn, string? value)
     {
         var categoryId = int.TryParse(value, out var parsed) ? parsed : (int?)null;
-        await TransactionService.SetCategoryAsync(txn.Id, categoryId);
+        if (!await TransactionService.SetCategoryAsync(txn.Id, categoryId))
+        {
+            // Deleted from another page since this one loaded; showing it as saved would be wrong.
+            await RefreshAsync();
+            return;
+        }
 
         txn.AssignCategory(categoryId, CategorySource.User);
         if (categoryId is null)
@@ -246,16 +252,13 @@ else
             {
                 if (!byId.TryGetValue(txn.Id, out var guess))
                     continue;
-                txn.CategoryId = guess.CategoryId;
-                txn.CategorySource = CategorySource.History;
-                txn.CategoryConfidence = guess.Confidence;
-                txn.CategoryEvidenceCount = guess.EvidenceCount;
+                txn.AssignGuess(guess.CategoryId, guess.Confidence, guess.EvidenceCount);
             }
 
             preview = null;
             historyNotice = result.Categorized == 1
-                ? "Categorized 1 transaction from history."
-                : $"Categorized {result.Categorized} transactions from history.";
+                ? "Categorized 1 transaction from history, across all accounts."
+                : $"Categorized {result.Categorized} transactions from history, across all accounts.";
             total = await TransactionService.CountUncategorizedAsync();
         }
         finally

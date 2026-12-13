@@ -10,15 +10,18 @@ public sealed record HistoryGuess(
 // Every uncategorized row considered lands in exactly one of the five counts.
 public sealed record HistoryCategorization(
     int Considered,
-    int Categorized,
     int Tossups,
     int TooLittleHistory,
     int CoveredByRule,
     int Transfers,
     IReadOnlyList<HistoryGuess> Guesses)
 {
-    public static readonly HistoryCategorization Empty = new(0, 0, 0, 0, 0, 0, []);
+    public static readonly HistoryCategorization Empty = new(0, 0, 0, 0, 0, []);
 
+    public int Categorized => Guesses.Count;
+
+    // What the history couldn't settle: tossups and payees with too little filing behind them.
+    // Rows a rule covers and transfers are reported on their own, since each has its own remedy.
     public int Left => Tossups + TooLittleHistory;
 }
 
@@ -61,7 +64,7 @@ public class HistoryCategorizer(IDbContextFactory<CountinghouseContext> factory)
     // the rows it just inserted. Null ids means every uncategorized row.
     //
     // Categories don't move balances, so there is no BalanceCalculator pass, and IsUserModified
-    // is left alone: it guards Amount and PostedDate, which this never touches.
+    // is left alone: it guards Amount, PostedDate and Payee, which this never touches.
     public static async Task<HistoryCategorization> ApplyAsync(
         CountinghouseContext db,
         IReadOnlyList<CategoryRule> rules,
@@ -81,11 +84,7 @@ public class HistoryCategorizer(IDbContextFactory<CountinghouseContext> factory)
         var byId = targets.ToDictionary(t => t.Id);
         foreach (var guess in plan.Guesses)
         {
-            var row = byId[guess.TransactionId];
-            row.CategoryId = guess.CategoryId;
-            row.CategorySource = CategorySource.History;
-            row.CategoryConfidence = guess.Confidence;
-            row.CategoryEvidenceCount = guess.EvidenceCount;
+            byId[guess.TransactionId].AssignGuess(guess.CategoryId, guess.Confidence, guess.EvidenceCount);
         }
         await db.SaveChangesAsync(cancellationToken);
         return plan;
@@ -176,7 +175,7 @@ public class HistoryCategorizer(IDbContextFactory<CountinghouseContext> factory)
                 .First();
             var share = (double)dominant.Count() / basis.Count;
 
-            // A payee mostly filed as a transfer is left alone. Which account a transfer belongs
+            // A payee whose most common category is a transfer is left alone, whatever its share. Which account a transfer belongs
             // to is carried by an account number the normalizer strips as noise, so the evidence
             // for "Transfer to ####" pools every account's transfers; and a transfer is half of a
             // pair, which is for transfer matching to settle, not a per-row guess.
@@ -215,10 +214,11 @@ public class HistoryCategorizer(IDbContextFactory<CountinghouseContext> factory)
         }
 
         return new HistoryCategorization(
-            targets.Count, guesses.Count, tossups, tooLittle, coveredByRule, transfers, guesses);
+            targets.Count, tossups, tooLittle, coveredByRule, transfers, guesses);
     }
 
-    // In whole numbers, so exactly 80% passes rather than depending on how 4/5 rounds.
+    // In whole numbers, so exactly 80% passes rather than depending on how 4/5 rounds. Assumes
+    // MinShare is a whole percentage.
     private static bool MeetsShare(int dominant, int total) =>
         dominant * 100L >= (long)Math.Round(MinShare * 100) * total;
 }

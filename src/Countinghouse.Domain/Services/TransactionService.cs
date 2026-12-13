@@ -112,14 +112,18 @@ public class TransactionService(IDbContextFactory<CountinghouseContext> factory)
     //
     // Always records the category as the user's, even when it's unchanged: setting a guessed row
     // to the category it already has is how a guess is confirmed.
-    public async Task SetCategoryAsync(int transactionId, int? categoryId)
+    //
+    // False when the row no longer exists (deleted from another page), so the caller can say so
+    // rather than show a save that didn't happen.
+    public async Task<bool> SetCategoryAsync(int transactionId, int? categoryId)
     {
         await using var db = await factory.CreateDbContextAsync();
         var txn = await db.Transactions.FirstOrDefaultAsync(t => t.Id == transactionId);
         if (txn is null)
-            return;
+            return false;
         txn.AssignCategory(categoryId, CategorySource.User);
         await db.SaveChangesAsync();
+        return true;
     }
 
     // History guesses waiting for review, newest first.

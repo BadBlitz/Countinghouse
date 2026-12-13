@@ -414,4 +414,116 @@ public class HistoryCategorizerTests : IDisposable
         Assert.Equal(2, preview.Left);
         Assert.Null((await ReloadAsync(target)).CategoryId);
     }
+
+    // --- the share, on totals that aren't round ---
+
+    [Theory]
+    [InlineData(4, 1, true)]   // 80.0%
+    [InlineData(7, 2, false)]  // 77.8%
+    [InlineData(9, 2, true)]   // 81.8%
+    public async Task TheShareIsMeasuredExactly(int dominant, int other, bool guessed)
+    {
+        var groceries = await CategoryAsync("Groceries");
+        var dining = await CategoryAsync("Dining");
+        await FiledAsync("Grocerly", groceries, dominant, Old);
+        await FiledAsync("Grocerly", dining, other, Old);
+        var target = await UncategorizedAsync("Grocerly");
+
+        await _categorizer.ApplyAllAsync(Today);
+
+        Assert.Equal(guessed ? groceries : (int?)null, (await ReloadAsync(target)).CategoryId);
+    }
+
+    // --- preview and apply agree ---
+
+    // One of everything, so every count is exercised at once and they can be checked to add up.
+    private async Task<(int Groceries, int Savings)> SeedOneOfEachVerdictAsync()
+    {
+        var groceries = await CategoryAsync("Groceries");
+        var dining = await CategoryAsync("Dining");
+        var savings = await CategoryAsync("Savings #1", CategoryType.Transfer);
+        await FiledAsync("Grocerly", groceries, 5);
+        await FiledAsync("Split Payee", groceries, 3);
+        await FiledAsync("Split Payee", dining, 3);
+        await FiledAsync("Transfer To 1111", savings, 4);
+        await using (var db = _db.CreateDbContext())
+        {
+            db.CategoryRules.Add(new CategoryRule
+            {
+                Pattern = "Ruled Payee", MatchType = CategoryRuleMatch.Exact, CategoryId = dining,
+            });
+            await db.SaveChangesAsync();
+        }
+        await UncategorizedAsync("Grocerly");
+        await UncategorizedAsync("GROCERLY #0123 SOMETOWN OH");
+        await UncategorizedAsync("Split Payee");
+        await UncategorizedAsync("Never Seen Before");
+        await UncategorizedAsync("Transfer To 2222");
+        await UncategorizedAsync("Ruled Payee");
+        return (groceries, savings);
+    }
+
+    private static void AssertCountsAddUp(HistoryCategorization result) =>
+        Assert.Equal(
+            result.Considered,
+            result.Categorized + result.Tossups + result.TooLittleHistory + result.CoveredByRule + result.Transfers);
+
+    [Fact]
+    public async Task PreviewAndApplyAgree_AndEveryRowLandsInOneCount()
+    {
+        await SeedOneOfEachVerdictAsync();
+
+        var preview = await _categorizer.PreviewAsync(Today);
+        var applied = await _categorizer.ApplyAllAsync(Today);
+
+        Assert.Equal(6, preview.Considered);
+        Assert.Equal(2, preview.Categorized);
+        Assert.Equal(1, preview.Tossups);
+        Assert.Equal(1, preview.TooLittleHistory);
+        Assert.Equal(1, preview.Transfers);
+        Assert.Equal(1, preview.CoveredByRule);
+        AssertCountsAddUp(preview);
+        AssertCountsAddUp(applied);
+        Assert.Equal(
+            (preview.Considered, preview.Categorized, preview.Tossups, preview.TooLittleHistory,
+                preview.CoveredByRule, preview.Transfers),
+            (applied.Considered, applied.Categorized, applied.Tossups, applied.TooLittleHistory,
+                applied.CoveredByRule, applied.Transfers));
+        Assert.Equal(preview.Guesses, applied.Guesses);
+    }
+
+    [Fact]
+    public async Task ApplyWritesExactlyTheGuessesItReturns()
+    {
+        await SeedOneOfEachVerdictAsync();
+
+        var applied = await _categorizer.ApplyAllAsync(Today);
+
+        await using var db = _db.CreateDbContext();
+        var written = await db.Transactions.AsNoTracking()
+            .Where(t => t.CategorySource == CategorySource.History)
+            .ToListAsync();
+        Assert.Equal(applied.Guesses.Count, written.Count);
+        foreach (var guess in applied.Guesses)
+        {
+            var row = written.Single(t => t.Id == guess.TransactionId);
+            Assert.Equal(guess.CategoryId, row.CategoryId);
+            Assert.Equal(guess.Confidence, row.CategoryConfidence);
+            Assert.Equal(guess.EvidenceCount, row.CategoryEvidenceCount);
+        }
+    }
+
+    // A second run finds nothing new to guess: the rows it filled are no longer blank, and its
+    // own guesses don't count as evidence for the ones it left.
+    [Fact]
+    public async Task ApplyingTwiceGuessesNothingMoreTheSecondTime()
+    {
+        await SeedOneOfEachVerdictAsync();
+
+        var first = await _categorizer.ApplyAllAsync(Today);
+        var second = await _categorizer.ApplyAllAsync(Today);
+
+        Assert.Equal(first.Considered - first.Categorized, second.Considered);
+        Assert.Equal(0, second.Categorized);
+    }
 }

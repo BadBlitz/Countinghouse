@@ -19,6 +19,10 @@
 }
 else if (rows.Count == 0)
 {
+    @if (notice is not null)
+    {
+        <div class="alert alert-warning py-2">@notice</div>
+    }
     <div class="alert alert-success py-2">
         Nothing to review. Guesses appear here after a sync, or after "Categorize from history" on the
         <a href="transactions/uncategorized">uncategorized</a> page.
@@ -26,6 +30,11 @@ else if (rows.Count == 0)
 }
 else
 {
+    @if (notice is not null)
+    {
+        <div class="alert alert-warning py-2">@notice</div>
+    }
+
     <div class="d-flex align-items-baseline gap-3 mb-3">
         <button class="btn btn-sm btn-primary" @onclick="ConfirmAllAsync" disabled="@(busy || Unreviewed.Count == 0)">
             Confirm all shown
@@ -98,6 +107,7 @@ else
     private List<Category> categories = [];
     private int total;
     private bool busy;
+    private string? notice;
 
     // Rows handled during this visit stay on the page, as on the uncategorized page, so a
     // mis-click is visible and can be put right without a reload.
@@ -109,37 +119,68 @@ else
     protected override async Task OnInitializedAsync()
     {
         categories = await CategoryService.GetCategoriesAsync();
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
         rows = await TransactionService.GetHistoryGuessesAsync(Limit);
         total = await TransactionService.CountHistoryGuessesAsync();
+        reviewed.Clear();
+        changed.Clear();
     }
 
     private async Task ConfirmAsync(Transaction txn)
     {
-        await TransactionService.ConfirmGuessesAsync([txn.Id]);
+        notice = null;
+        if (await TransactionService.ConfirmGuessesAsync([txn.Id]) == 0)
+        {
+            await ReloadAsync();
+            notice = "That transaction was changed or deleted somewhere else, so there was nothing " +
+                     "to confirm. The list has been reloaded.";
+            return;
+        }
         reviewed.Add(txn.Id);
         total = await TransactionService.CountHistoryGuessesAsync();
     }
 
-    // Picking a different category, or picking the same one again after a change, records it as
-    // the user's choice; SetCategoryAsync never marks the row user-modified.
+    // Any change is recorded as the user's choice; SetCategoryAsync never marks the row
+    // user-modified. Confirming without changing goes through ConfirmGuessesAsync instead.
     private async Task ChangeAsync(Transaction txn, string? value)
     {
         if (!int.TryParse(value, out var categoryId))
             return;
-        await TransactionService.SetCategoryAsync(txn.Id, categoryId);
+        notice = null;
+        if (!await TransactionService.SetCategoryAsync(txn.Id, categoryId))
+        {
+            await ReloadAsync();
+            notice = "That transaction was deleted somewhere else, so its category wasn't saved. " +
+                     "The list has been reloaded.";
+            return;
+        }
         txn.AssignCategory(categoryId, CategorySource.User);
         reviewed.Add(txn.Id);
         changed.Add(txn.Id);
         total = await TransactionService.CountHistoryGuessesAsync();
     }
 
+    // Only rows the service actually confirmed are ticked. If some were changed elsewhere since
+    // the page loaded, the list is reloaded and says so, rather than ticking rows it didn't touch.
     private async Task ConfirmAllAsync()
     {
         busy = true;
+        notice = null;
         try
         {
             var ids = Unreviewed;
-            await TransactionService.ConfirmGuessesAsync(ids);
+            var confirmed = await TransactionService.ConfirmGuessesAsync(ids);
+            if (confirmed < ids.Count)
+            {
+                await ReloadAsync();
+                notice = $"Confirmed {confirmed} of {ids.Count}; the rest were changed or deleted " +
+                         "somewhere else. The list has been reloaded.";
+                return;
+            }
             reviewed.UnionWith(ids);
             total = await TransactionService.CountHistoryGuessesAsync();
         }

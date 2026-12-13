@@ -200,6 +200,16 @@ else
                     </div>
                 }
 
+                @if (syncResult.HistoryError is not null)
+                {
+                    <div class="mt-2">
+                        <strong>New transactions arrived, but filling in categories from history failed.</strong>
+                        They're uncategorized for now; "Categorize from history" on the
+                        <a href="transactions/uncategorized">uncategorized</a> page can fill them in.
+                        <span class="text-muted small d-block">@syncResult.HistoryError</span>
+                    </div>
+                }
+
                 @if (syncResult.RemoteErrors.Count > 0)
                 {
                     <div class="mt-2">

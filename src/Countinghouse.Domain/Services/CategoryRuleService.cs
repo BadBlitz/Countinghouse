@@ -138,9 +138,10 @@ public class CategoryRuleService(IDbContextFactory<CountinghouseContext> factory
             .ToListAsync(cancellationToken);
     }
 
-    // Fills in categories on rows that have none. Never overwrites one that is already set —
-    // a category the user chose outranks any rule, and a rule firing over it would be
-    // indistinguishable from the edit never having been saved.
+    // Fills in categories on rows that have none, and replaces history guesses: a rule is the
+    // user's own instruction and outranks a guess, including one made before the rule existed.
+    // Never overwrites any other category — one the user chose outranks any rule, and a rule
+    // firing over it would be indistinguishable from the edit never having been saved.
     //
     // Takes a caller-supplied DbContext so the sync can run this inside its own unit of work.
     public static async Task<RuleApplication> ApplyAsync(
@@ -152,7 +153,8 @@ public class CategoryRuleService(IDbContextFactory<CountinghouseContext> factory
         if (rules.Count == 0)
             return new RuleApplication(0, 0);
 
-        var query = db.Transactions.Where(t => t.CategoryId == null);
+        var query = db.Transactions.Where(
+            t => t.CategoryId == null || t.CategorySource == CategorySource.History);
         if (accountId is { } id)
             query = query.Where(t => t.AccountId == id);
 
@@ -205,15 +207,17 @@ public class CategoryRuleService(IDbContextFactory<CountinghouseContext> factory
 
         var existing = await db.CategoryRules.AsNoTracking().ToListAsync(cancellationToken);
 
-        // History guesses aren't evidence here either: a rule mined from guesses would turn the
-        // app's own guesswork into something that's no longer marked.
+        // History guesses aren't evidence: a rule mined from them would launder the app's
+        // guesswork into a rule, whose output is never put up for review.
         var categorized = await db.Transactions.AsNoTracking()
             .Where(CategoryEvidence.IsEvidence)
             .Select(t => new { t.Payee, CategoryId = t.CategoryId!.Value, t.PostedDate })
             .ToListAsync(cancellationToken);
 
         var uncategorized = await db.Transactions.AsNoTracking()
-            .Where(t => t.CategoryId == null && t.Payee != "")
+            // A guessed row still counts as waiting: a rule would replace the guess, and the
+            // payees the history pass is surest of are the best candidates for a rule.
+            .Where(t => (t.CategoryId == null || t.CategorySource == CategorySource.History) && t.Payee != "")
             .Select(t => t.Payee)
             .ToListAsync(cancellationToken);
 

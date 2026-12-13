@@ -763,4 +763,55 @@ public class SimpleFinSyncServiceTests : IDisposable
         Assert.Null(db.Transactions.First(t => t.ExternalId == "TXN-1").CategoryId);
         Assert.Null(db.Transactions.First(t => t.Id == manualId).CategoryId);
     }
+
+    // One history pass covers the whole run, so its guesses have to be credited back to the
+    // account each row went into. Evidence is pooled across accounts: a payee filed in one
+    // account informs a new row in another.
+    [Fact]
+    public async Task SyncCreditsHistoryGuessesToTheirOwnAccounts()
+    {
+        var (connectionId, checkingId) = await SeedAsync();
+        int cardId;
+        await using (var seed = _db.CreateDbContext())
+        {
+            var card = new Account
+            {
+                Name = "Card Issuer Card", AccountType = AccountType.CreditCard,
+                SimpleFinConnectionId = connectionId, SimpleFinAccountId = "remote-2",
+            };
+            seed.Accounts.Add(card);
+            await seed.SaveChangesAsync();
+            cardId = card.Id;
+        }
+        var dining = await AddCategoryAsync("Dining");
+        await AddFiledHistoryAsync(checkingId, "SAMPLE TXN-A", dining);
+        await AddFiledHistoryAsync(checkingId, "SAMPLE TXN-C", dining);
+
+        var json = $$"""
+        {
+          "errors": [],
+          "accounts": [{
+            "org": { "name": "Example Bank", "sfin-url": "https://x/simplefin" },
+            "id": "remote-1", "name": "Everyday Checking", "currency": "USD",
+            "balance": "100.00", "balance-date": {{Epoch(2026, 8, 12)}},
+            "transactions": [{{Txn("TXN-A", 2026, 8, 10, -5m)}}, {{Txn("TXN-B", 2026, 8, 10, -6m)}}]
+          }, {
+            "org": { "name": "Example Bank", "sfin-url": "https://x/simplefin" },
+            "id": "remote-2", "name": "Card", "currency": "USD",
+            "balance": "-50.00", "balance-date": {{Epoch(2026, 8, 12)}},
+            "transactions": [{{Txn("TXN-A", 2026, 8, 11, -7m)}}, {{Txn("TXN-C", 2026, 8, 11, -8m)}}]
+          }]
+        }
+        """;
+
+        var result = await ServiceFor(json).SyncConnectionAsync(connectionId);
+
+        Assert.Null(result.HistoryError);
+        Assert.Equal(1, result.Accounts.Single(a => a.AccountId == checkingId).HistoryCategorized);
+        Assert.Equal(2, result.Accounts.Single(a => a.AccountId == cardId).HistoryCategorized);
+        await using var db = _db.CreateDbContext();
+        Assert.All(
+            db.Transactions.Where(t => t.AccountId == cardId).ToList(),
+            t => Assert.Equal(CategorySource.History, t.CategorySource));
+    }
 }
