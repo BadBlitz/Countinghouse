@@ -1,0 +1,84 @@
+@inject ScheduledTransactionService ScheduledTransactionService
+
+<div class="card my-2">
+    <div class="card-body">
+        <h6 class="card-title">Schedule a payment</h6>
+        <p class="text-muted small mb-2">
+            For money you know is coming or going. It counts toward the projected balance, and it's matched
+            to the real transaction when a sync brings in the same amount on the same date.
+        </p>
+        <div class="row g-2 align-items-end">
+            <div class="col-auto">
+                <label class="form-label mb-0 small" for="sched-date">Expected date</label>
+                <input id="sched-date" type="date" class="form-control form-control-sm" @bind="entry.ExpectedDate" />
+            </div>
+            <div class="col-auto">
+                <label class="form-label mb-0 small" for="sched-payee">Payee</label>
+                <input id="sched-payee" class="form-control form-control-sm" @bind="entry.Payee" />
+            </div>
+            <div class="col-auto">
+                <label class="form-label mb-0 small" for="sched-category">Category</label>
+                <select id="sched-category" class="form-select form-select-sm" @bind="entry.CategoryId">
+                    <option value="">(none)</option>
+                    @foreach (var category in Categories)
+                    {
+                        <option value="@category.Id">@category.FullName</option>
+                    }
+                </select>
+            </div>
+            <div class="col-auto">
+                <label class="form-label mb-0 small" for="sched-memo">Memo</label>
+                <input id="sched-memo" class="form-control form-control-sm" @bind="entry.Memo" />
+            </div>
+            <div class="col-auto">
+                <label class="form-label mb-0 small" for="sched-amount">Amount (+in / −out)</label>
+                <input id="sched-amount" type="number" step="0.01" class="form-control form-control-sm" @bind="entry.Amount" />
+            </div>
+            <div class="col-auto">
+                <button class="btn btn-sm btn-primary" @onclick="AddAsync">Schedule</button>
+            </div>
+        </div>
+        @if (Account.IsSynced)
+        {
+            <div class="form-check mt-2 mb-0">
+                <input type="checkbox" class="form-check-input" id="sched-deducts" @bind="entry.BankDeducts" />
+                <label class="form-check-label small" for="sched-deducts">
+                    The bank takes this out of the balance as soon as it's scheduled
+                    <span class="text-muted">(its own bill pay; untick for a mailed check or a card issuer's autopay)</span>
+                </label>
+            </div>
+        }
+        @if (error is not null)
+        {
+            <div class="alert alert-danger py-1 mt-2 mb-0">@error</div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Account Account { get; set; } = default!;
+    [Parameter, EditorRequired] public List<Category> Categories { get; set; } = default!;
+    [Parameter] public EventCallback OnAdded { get; set; }
+
+    private ScheduledTransaction entry = new();
+    private string? error;
+
+    protected override void OnInitialized() => ResetEntry();
+
+    private void ResetEntry() =>
+        entry = new ScheduledTransaction
+        {
+            AccountId = Account.Id,
+            ExpectedDate = DateOnly.FromDateTime(DateTime.Today),
+            BankDeducts = Account.FeedDeductsScheduled,
+        };
+
+    private async Task AddAsync()
+    {
+        error = await ScheduledTransactionService.AddAsync(entry);
+        if (error is not null)
+            return;
+        ResetEntry();
+        await OnAdded.InvokeAsync();
+    }
+}

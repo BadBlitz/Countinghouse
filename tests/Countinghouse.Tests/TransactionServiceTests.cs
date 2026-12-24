@@ -224,4 +224,189 @@ public class TransactionServiceTests : IDisposable
         Assert.Equal(75m, (await _accounts.GetAccountAsync(account.Id))!.CurrentBalance);
     }
 
+    // --- where a category came from ---
+
+    private async Task<int> AddGuessAsync(int accountId, int categoryId, bool synced = true)
+    {
+        await using var db = _db.CreateDbContext();
+        var txn = new Transaction
+        {
+            AccountId = accountId, Amount = -5m, PostedDate = new DateOnly(2026, 8, 1), Payee = "Grocerly",
+            Source = synced ? TransactionSource.SimpleFin : TransactionSource.Manual,
+            ExternalId = synced ? "TXN-GUESS" : null,
+            CategoryId = categoryId, CategorySource = CategorySource.History,
+            CategoryConfidence = 0.9, CategoryEvidenceCount = 10,
+        };
+        db.Transactions.Add(txn);
+        await db.SaveChangesAsync();
+        return txn.Id;
+    }
+
+    private async Task<Transaction> ReloadAsync(int id)
+    {
+        await using var db = _db.CreateDbContext();
+        return db.Transactions.First(t => t.Id == id);
+    }
+
+    [Fact]
+    public async Task SetCategoryAsync_RecordsTheUsersChoiceAndClearingRecordsNone()
+    {
+        var account = await CreateCheckingAsync();
+        var groceries = await AddCategoryAsync("Groceries");
+        var txn = await _transactions.AddTransactionAsync(NewTxn(account.Id, -5m, new DateOnly(2026, 8, 1)));
+
+        await _transactions.SetCategoryAsync(txn.Id, groceries);
+        Assert.Equal(CategorySource.User, (await ReloadAsync(txn.Id)).CategorySource);
+
+        await _transactions.SetCategoryAsync(txn.Id, null);
+        Assert.Equal(CategorySource.None, (await ReloadAsync(txn.Id)).CategorySource);
+    }
+
+    // Confirming a guess is setting the category it already has. It becomes the user's, the guess
+    // figures go, and — as for any category change — IsUserModified stays false.
+    [Fact]
+    public async Task ConfirmingAGuess_MakesItTheUsersAndLeavesIsUserModifiedFalse()
+    {
+        var account = await CreateCheckingAsync();
+        var groceries = await AddCategoryAsync("Groceries");
+        var id = await AddGuessAsync(account.Id, groceries);
+
+        Assert.Equal(1, await _transactions.ConfirmGuessesAsync([id]));
+
+        var row = await ReloadAsync(id);
+        Assert.Equal(groceries, row.CategoryId);
+        Assert.Equal(CategorySource.User, row.CategorySource);
+        Assert.Null(row.CategoryConfidence);
+        Assert.Null(row.CategoryEvidenceCount);
+        Assert.False(row.IsUserModified);
+    }
+
+    [Fact]
+    public async Task ConfirmingThroughSetCategory_LeavesIsUserModifiedFalse()
+    {
+        var account = await CreateCheckingAsync();
+        var groceries = await AddCategoryAsync("Groceries");
+        var id = await AddGuessAsync(account.Id, groceries);
+
+        await _transactions.SetCategoryAsync(id, groceries);
+
+        var row = await ReloadAsync(id);
+        Assert.Equal(CategorySource.User, row.CategorySource);
+        Assert.False(row.IsUserModified);
+    }
+
+    // A stale review page must not confirm a category the user has since replaced elsewhere.
+    [Fact]
+    public async Task ConfirmGuesses_SkipsRowsThatAreNoLongerGuesses()
+    {
+        var account = await CreateCheckingAsync();
+        var groceries = await AddCategoryAsync("Groceries");
+        var dining = await AddCategoryAsync("Dining");
+        var id = await AddGuessAsync(account.Id, groceries);
+        await _transactions.SetCategoryAsync(id, dining);
+
+        Assert.Equal(0, await _transactions.ConfirmGuessesAsync([id]));
+        Assert.Equal(dining, (await ReloadAsync(id)).CategoryId);
+    }
+
+    [Fact]
+    public async Task GetHistoryGuesses_ListsOnlyGuesses()
+    {
+        var account = await CreateCheckingAsync();
+        var groceries = await AddCategoryAsync("Groceries");
+        var guess = await AddGuessAsync(account.Id, groceries, synced: false);
+        var chosen = NewTxn(account.Id, -5m, new DateOnly(2026, 8, 2));
+        chosen.CategoryId = groceries;
+        await _transactions.AddTransactionAsync(chosen);
+
+        var guesses = await _transactions.GetHistoryGuessesAsync();
+
+        Assert.Equal(guess, Assert.Single(guesses).Id);
+        Assert.Equal(1, await _transactions.CountHistoryGuessesAsync());
+    }
+
+    [Fact]
+    public async Task AddTransaction_WithACategory_RecordsTheUsersChoice()
+    {
+        var account = await CreateCheckingAsync();
+        var groceries = await AddCategoryAsync("Groceries");
+        var txn = NewTxn(account.Id, -5m, new DateOnly(2026, 8, 1));
+        txn.CategoryId = groceries;
+
+        var saved = await _transactions.AddTransactionAsync(txn);
+
+        Assert.Equal(CategorySource.User, (await ReloadAsync(saved.Id)).CategorySource);
+    }
+
+    [Fact]
+    public async Task UpdateTransaction_ChangingTheCategoryMakesItTheUsers()
+    {
+        var account = await CreateCheckingAsync();
+        var groceries = await AddCategoryAsync("Groceries");
+        var dining = await AddCategoryAsync("Dining");
+        var id = await AddGuessAsync(account.Id, groceries, synced: false);
+
+        var edited = await ReloadAsync(id);
+        edited.CategoryId = dining;
+        await _transactions.UpdateTransactionAsync(edited);
+
+        var row = await ReloadAsync(id);
+        Assert.Equal(dining, row.CategoryId);
+        Assert.Equal(CategorySource.User, row.CategorySource);
+        Assert.Null(row.CategoryConfidence);
+    }
+
+    // Editing the memo of a guessed row is not a review of its category.
+    [Fact]
+    public async Task UpdateTransaction_LeavingTheCategoryAloneKeepsTheGuessMarked()
+    {
+        var account = await CreateCheckingAsync();
+        var groceries = await AddCategoryAsync("Groceries");
+        var id = await AddGuessAsync(account.Id, groceries, synced: false);
+
+        var edited = await ReloadAsync(id);
+        edited.Memo = "a note";
+        await _transactions.UpdateTransactionAsync(edited);
+
+        var row = await ReloadAsync(id);
+        Assert.Equal(CategorySource.History, row.CategorySource);
+        Assert.Equal(0.9, row.CategoryConfidence);
+    }
+
+    [Fact]
+    public async Task SetCategoryAsync_ReportsARowThatNoLongerExists()
+    {
+        var groceries = await AddCategoryAsync("Groceries");
+
+        Assert.False(await _transactions.SetCategoryAsync(12345, groceries));
+    }
+
+    // --- AssignCategory keeps the source honest ---
+
+    [Fact]
+    public void AssignCategory_RefusesAGuess()
+    {
+        var txn = new Transaction();
+        Assert.Throws<ArgumentException>(() => txn.AssignCategory(1, CategorySource.History));
+    }
+
+    [Fact]
+    public void AssignCategory_RefusesACategoryWithNoSource()
+    {
+        var txn = new Transaction();
+        Assert.Throws<ArgumentException>(() => txn.AssignCategory(1, CategorySource.None));
+    }
+
+    [Fact]
+    public void AssignCategory_ClearingAlwaysMeansNone()
+    {
+        var txn = new Transaction();
+        txn.AssignGuess(1, 0.9, 10);
+
+        txn.AssignCategory(null, CategorySource.User);
+
+        Assert.Equal(CategorySource.None, txn.CategorySource);
+        Assert.Null(txn.CategoryConfidence);
+        Assert.Null(txn.CategoryEvidenceCount);
+    }
 }

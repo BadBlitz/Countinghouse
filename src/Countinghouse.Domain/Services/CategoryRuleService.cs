@@ -38,14 +38,6 @@ public sealed record RuleApplication(int Matched, int Updated);
 
 public class CategoryRuleService(IDbContextFactory<CountinghouseContext> factory)
 {
-    // "How you file this payee now". Three years is long enough to cover an annual pattern and
-    // short enough that a habit you dropped years ago stops voting.
-    public const int RecentWindowMonths = 36;
-
-    // Below this, the recent window is too thin to be evidence and all of history is the better
-    // guess — the same reason the UI flags a low history count.
-    public const int MinRecentRows = 5;
-
     public async Task<List<CategoryRule>> GetRulesAsync()
     {
         await using var db = await factory.CreateDbContextAsync();
@@ -146,9 +138,10 @@ public class CategoryRuleService(IDbContextFactory<CountinghouseContext> factory
             .ToListAsync(cancellationToken);
     }
 
-    // Fills in categories on rows that have none. Never overwrites one that is already set —
-    // a category the user chose outranks any rule, and a rule firing over it would be
-    // indistinguishable from the edit never having been saved.
+    // Fills in categories on rows that have none, and replaces history guesses: a rule is the
+    // user's own instruction and outranks a guess, including one made before the rule existed.
+    // Never overwrites any other category — one the user chose outranks any rule, and a rule
+    // firing over it would be indistinguishable from the edit never having been saved.
     //
     // Takes a caller-supplied DbContext so the sync can run this inside its own unit of work.
     public static async Task<RuleApplication> ApplyAsync(
@@ -160,7 +153,8 @@ public class CategoryRuleService(IDbContextFactory<CountinghouseContext> factory
         if (rules.Count == 0)
             return new RuleApplication(0, 0);
 
-        var query = db.Transactions.Where(t => t.CategoryId == null);
+        var query = db.Transactions.Where(
+            t => t.CategoryId == null || t.CategorySource == CategorySource.History);
         if (accountId is { } id)
             query = query.Where(t => t.AccountId == id);
 
@@ -171,7 +165,7 @@ public class CategoryRuleService(IDbContextFactory<CountinghouseContext> factory
         {
             if (FirstMatch(rules, row.Payee) is not { } rule)
                 continue;
-            row.CategoryId = rule.CategoryId;
+            row.AssignCategory(rule.CategoryId, CategorySource.Rule);
             counts[rule.Id] = counts.GetValueOrDefault(rule.Id) + 1;
         }
 
@@ -199,24 +193,31 @@ public class CategoryRuleService(IDbContextFactory<CountinghouseContext> factory
     // Mines the categorized history for rules worth having. Twenty years of hand-filed
     // transactions is the best training data this app will ever get, and it's already here.
     //
-    // Exact-match only: these come from payee strings observed verbatim, and promoting one to a
-    // Contains rule is a judgement about a payee's naming that belongs to the user, not to a
-    // frequency count.
+    // History is grouped by normalized payee (PayeeNormalizer), so "Grocerly" in the Quicken
+    // history counts towards "GROCERLY #0123 SOMETOWN OH" in the feed. The rule itself is
+    // Exact on a spelling actually seen: the one most common among the rows it would fix.
+    // Promoting it to a Contains rule is a judgement about a payee's naming that belongs to the
+    // user, not to a frequency count.
     public async Task<List<RuleSuggestion>> SuggestFromHistoryAsync(
         DateOnly? today = null, CancellationToken cancellationToken = default)
     {
-        var recentCutoff = (today ?? DateOnly.FromDateTime(DateTime.Today)).AddMonths(-RecentWindowMonths);
+        var asOf = today ?? DateOnly.FromDateTime(DateTime.Today);
+        var recentCutoff = CategoryEvidence.RecentCutoff(asOf);
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         var existing = await db.CategoryRules.AsNoTracking().ToListAsync(cancellationToken);
 
+        // History guesses aren't evidence: a rule mined from them would launder the app's
+        // guesswork into a rule, whose output is never put up for review.
         var categorized = await db.Transactions.AsNoTracking()
-            .Where(t => t.CategoryId != null && t.Payee != "")
+            .Where(CategoryEvidence.IsEvidence)
             .Select(t => new { t.Payee, CategoryId = t.CategoryId!.Value, t.PostedDate })
             .ToListAsync(cancellationToken);
 
         var uncategorized = await db.Transactions.AsNoTracking()
-            .Where(t => t.CategoryId == null && t.Payee != "")
+            // A guessed row still counts as waiting: a rule would replace the guess, and the
+            // payees the history pass is surest of are the best candidates for a rule.
+            .Where(t => (t.CategoryId == null || t.CategorySource == CategorySource.History) && t.Payee != "")
             .Select(t => t.Payee)
             .ToListAsync(cancellationToken);
 
@@ -224,30 +225,32 @@ public class CategoryRuleService(IDbContextFactory<CountinghouseContext> factory
             .Include(c => c.ParentCategory)
             .ToDictionaryAsync(c => c.Id, cancellationToken);
 
-        var pendingByPayee = uncategorized
+        // Per normalized payee, the raw spellings still waiting for a category, with how many
+        // rows each. Spellings a rule already covers are dropped here — including by a Contains
+        // rule that happens to match, which is the case where re-suggesting is most annoying.
+        var pendingByKey = uncategorized
             .GroupBy(p => p.Trim(), StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            .Where(g => FirstMatch(existing, g.Key) is null)
+            .Select(g => (Spelling: g.Key, Count: g.Count()))
+            .GroupBy(s => PayeeNormalizer.Normalize(s.Spelling), StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
 
         var suggestions = new List<RuleSuggestion>();
 
-        foreach (var group in categorized.GroupBy(t => t.Payee.Trim(), StringComparer.OrdinalIgnoreCase))
+        foreach (var group in categorized.GroupBy(t => PayeeNormalizer.Normalize(t.Payee), StringComparer.Ordinal))
         {
             // Only worth suggesting if it would actually fix something sitting in the register
             // right now. Ordering by history alone surfaces payees that stopped appearing years ago.
-            if (!pendingByPayee.TryGetValue(group.Key, out var wouldFix) || wouldFix == 0)
+            if (!pendingByKey.TryGetValue(group.Key, out var spellings))
                 continue;
 
-            // Already covered — including by a Contains rule that happens to match, which is the
-            // case where re-suggesting would be most annoying.
-            if (FirstMatch(existing, group.Key) is not null)
-                continue;
+            var (spelling, wouldFix) = spellings
+                .OrderByDescending(s => s.Count).ThenBy(s => s.Spelling, StringComparer.Ordinal)
+                .First();
 
-            // Recent filing beats long-run filing at predicting the next transaction, and the two
-            // genuinely disagree: a payee you used to file one way can drift. Fall back to all of
-            // history only when the recent window is too thin to mean anything.
-            var recent = group.Where(t => t.PostedDate >= recentCutoff).ToList();
-            var basedOnRecent = recent.Count >= MinRecentRows;
-            var basis = basedOnRecent ? recent : [.. group];
+            var all = group.ToList();
+            var (basis, basedOnRecent) = CategoryEvidence.SelectBasis(all, t => t.PostedDate, asOf);
+            var recent = all.Where(t => t.PostedDate >= recentCutoff).ToList();
 
             var dominant = basis.GroupBy(t => t.CategoryId)
                 .OrderByDescending(g => g.Count()).ThenBy(g => g.Key)
@@ -257,11 +260,11 @@ public class CategoryRuleService(IDbContextFactory<CountinghouseContext> factory
                 continue;
 
             suggestions.Add(new RuleSuggestion(
-                group.Key,
+                spelling,
                 dominant.Key,
                 category.FullName,
-                group.Count(),
-                group.Count(t => t.CategoryId == dominant.Key),
+                all.Count,
+                all.Count(t => t.CategoryId == dominant.Key),
                 recent.Count,
                 recent.Count(t => t.CategoryId == dominant.Key),
                 wouldFix,

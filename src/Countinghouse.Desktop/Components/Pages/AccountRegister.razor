@@ -1,6 +1,7 @@
 @page "/accounts/{Id:int}"
 @inject AccountService AccountService
 @inject TransactionService TransactionService
+@inject ScheduledTransactionService ScheduledTransactionService
 @inject CategoryService CategoryService
 @inject ReconciliationService ReconciliationService
 @inject BalanceCheckService BalanceCheckService
@@ -36,6 +37,13 @@ else
                         (@balanceCheck.PendingCount pending row(s) excluded — the bank hasn't posted them either.)
                     </span>
                 }
+            </div>
+        }
+        else if (balanceCheck.Status == BalanceCheckStatus.ExplainedBySchedule)
+        {
+            <div class="small text-muted mt-1">
+                The register is @Math.Abs(balanceCheck.Difference).ToString("C2") above the synced balance.
+                @balanceCheck.Note
             </div>
         }
         else
@@ -76,6 +84,17 @@ else
         </div>
     }
 
+    @if (forecast is not null)
+    {
+        <div class="@(forecast.BelowMinimum ? "alert alert-warning py-2 px-3 mb-0" : "text-muted") mt-2 small">
+            Projected balance after scheduled payments:
+            <strong class="@(forecast.ProjectedBalance < 0 ? "text-danger" : "")">@forecast.ProjectedBalance.ToString("C2")</strong>.
+            Lowest: <strong class="@(forecast.LowestBalance < 0 ? "text-danger" : "")">@forecast.LowestBalance.ToString("C2")</strong>
+            on @forecast.LowestDate.ToString("MMM d")@(forecast.BelowMinimum && forecast.Minimum != 0
+                ? $", below your {forecast.Minimum:C2} minimum." : ".")
+        </div>
+    }
+
     <div class="my-2">
         <a class="btn btn-sm btn-outline-secondary" href="accounts/@Id/edit">Edit account</a>
         <button class="btn btn-sm btn-outline-secondary" @onclick="() => showUpdateBalance = !showUpdateBalance">
@@ -84,11 +103,19 @@ else
         <a class="btn btn-sm btn-outline-secondary" href="accounts/@Id/import-history">Import history</a>
         @if (account.SyncsTransactions)
         {
+            <button class="btn btn-sm btn-outline-secondary ms-1" @onclick="() => showSchedule = !showSchedule">
+                Schedule a payment
+            </button>
             <a class="btn btn-sm btn-outline-secondary" href="accounts/@Id/reconcile">
                 Reconcile@(openSession is not null ? " (in progress)" : "")
             </a>
         }
     </div>
+
+    @if (showSchedule)
+    {
+        <ScheduleForm @key="account.Id" Account="account" Categories="categories" OnAdded="RefreshAsync" />
+    }
 
     @if (showUpdateBalance)
     {
@@ -171,6 +198,10 @@ else
                 <th style="width: 8rem;"></th>
             </tr>
         </thead>
+        @if (forecast is not null)
+        {
+            <ScheduledRows Account="account" Forecast="forecast" Categories="categories" OnChanged="RefreshAsync" />
+        }
         <tbody>
             @foreach (var row in Enumerable.Reverse(register))
             {
@@ -212,13 +243,19 @@ else
                         <td>@txn.PostedDate.ToString("M/d/yyyy")</td>
                         <td>@txn.Payee</td>
                         <td>@txn.CheckNumber</td>
-                        <td>@txn.Category?.FullName</td>
+                        <td>@txn.Category?.FullName<CategoryGuessMarker Transaction="txn" /></td>
                         <td class="text-muted">@txn.Memo</td>
                         <td>@ClearedLabel(txn.ClearedStatus)</td>
                         <td class="text-end @(txn.Amount < 0 ? "text-danger" : "")">@txn.Amount.ToString("C2")</td>
                         <td class="text-end">@row.RunningBalance.ToString("C2")</td>
                         <td class="text-nowrap">
                             <button class="btn btn-sm btn-outline-secondary" @onclick="() => BeginEdit(txn)">Edit</button>
+                            @if (matchedIds.Contains(txn.Id))
+                            {
+                                <button class="btn btn-sm btn-outline-secondary"
+                                        title="Matched to a payment you scheduled. Unmatching puts the scheduled entry back."
+                                        @onclick="() => UnmatchAsync(txn.Id)">Unmatch</button>
+                            }
                             @if (deleteConfirmId == txn.Id)
                             {
                                 <button class="btn btn-sm btn-danger" @onclick="() => DeleteAsync(txn.Id)">Confirm</button>
@@ -253,6 +290,9 @@ else
     private ReconciliationSession? openSession;
     private AccountBalanceCheck? balanceCheck;
     private AccountFeedHealth? feedHealth;
+    private AccountForecast? forecast;
+    private HashSet<int> matchedIds = [];
+    private bool showSchedule;
     private bool showUpdateBalance;
     private decimal updateBalanceAmount;
     private DateOnly updateBalanceDate = DateOnly.FromDateTime(DateTime.Today);
@@ -275,6 +315,8 @@ else
         // Refreshed alongside the register so an edit that fixes the difference clears the warning.
         balanceCheck = await BalanceCheckService.CheckAccountAsync(Id);
         feedHealth = await FeedHealthService.CheckAccountAsync(Id);
+        forecast = await ScheduledTransactionService.GetForecastAsync(Id);
+        matchedIds = await ScheduledTransactionService.GetMatchedTransactionIdsAsync(Id);
         updateBalanceAmount = account.CurrentBalance;
         editModel = null;
         deleteConfirmId = null;
@@ -337,6 +379,12 @@ else
     private async Task DeleteAsync(int txnId)
     {
         await TransactionService.DeleteTransactionAsync(txnId);
+        await RefreshAsync();
+    }
+
+    private async Task UnmatchAsync(int txnId)
+    {
+        await ScheduledTransactionService.UnmatchAsync(txnId);
         await RefreshAsync();
     }
 

@@ -149,11 +149,24 @@ else
                                 {
                                     <td class="text-end">
                                         @account.Inserted
+                                        @if (account.ScheduledMatched > 0)
+                                        {
+                                            <span class="text-muted small" title="Matched to a payment you had scheduled">
+                                                (@account.ScheduledMatched scheduled)
+                                            </span>
+                                        }
                                         @if (account.AutoCategorized > 0)
                                         {
                                             <span class="text-muted small" title="Filled in by a categorization rule">
-                                                (@account.AutoCategorized categorized)
+                                                (@account.AutoCategorized by rule)
                                             </span>
+                                        }
+                                        @if (account.HistoryCategorized > 0)
+                                        {
+                                            <a class="text-muted small" href="transactions/auto-categorized"
+                                               title="Guessed from how you've filed the same payee; marked auto until you confirm them">
+                                                (@account.HistoryCategorized from history)
+                                            </a>
                                         }
                                     </td>
                                     <td class="text-end">@account.Updated</td>
@@ -190,6 +203,16 @@ else
                                 </li>
                             }
                         </ul>
+                    </div>
+                }
+
+                @if (syncResult.HistoryError is not null)
+                {
+                    <div class="mt-2">
+                        <strong>New transactions arrived, but filling in categories from history failed.</strong>
+                        They're uncategorized for now; "Categorize from history" on the
+                        <a href="transactions/uncategorized">uncategorized</a> page can fill them in.
+                        <span class="text-muted small d-block">@syncResult.HistoryError</span>
                     </div>
                 }
 

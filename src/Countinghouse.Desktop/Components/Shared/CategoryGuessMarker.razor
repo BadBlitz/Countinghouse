@@ -1,0 +1,16 @@
+@* Marks a category the history pass guessed, so a guess never passes for a choice. Muted on
+   purpose: a guess isn't a warning, and amber would make every register look like it's in trouble. *@
+
+@if (Transaction.CategorySource == CategorySource.History)
+{
+    <a href="transactions/auto-categorized" class="guess-marker" title="@Tooltip">auto</a>
+}
+
+@code {
+    [Parameter, EditorRequired] public Transaction Transaction { get; set; } = default!;
+
+    private string Tooltip =>
+        Transaction.CategoryConfidence is { } share && Transaction.CategoryEvidenceCount is { } count
+            ? $"Guessed from your history: {share:P0} of {count} past rows for this payee were filed this way. Review auto categories to confirm or change it."
+            : "Guessed from your history. Review auto categories to confirm or change it.";
+}

@@ -51,6 +51,7 @@ public class AccountServiceTests : IDisposable
         Assert.Equal(1500m, adjustment.Amount);
         Assert.Equal(AccountService.AdjustmentCategoryName, adjustment.Payee);
         Assert.Equal(AccountService.AdjustmentCategoryName, adjustment.Category?.Name);
+        Assert.Equal(CategorySource.User, adjustment.CategorySource);
     }
 
     [Fact]

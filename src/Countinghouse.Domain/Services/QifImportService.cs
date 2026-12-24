@@ -135,6 +135,7 @@ public class QifImportService(IDbContextFactory<CountinghouseContext> factory)
         var rows = new List<Transaction>(parsed.Transactions.Count);
         foreach (var record in parsed.Transactions)
         {
+            var categoryId = resolver.Resolve(record.Category);
             rows.Add(new Transaction
             {
                 AccountId = accountId,
@@ -143,7 +144,8 @@ public class QifImportService(IDbContextFactory<CountinghouseContext> factory)
                 Payee = record.Payee,
                 Memo = record.Memo,
                 CheckNumber = record.CheckNumber,
-                CategoryId = resolver.Resolve(record.Category),
+                CategoryId = categoryId,
+                CategorySource = categoryId is null ? CategorySource.None : CategorySource.Import,
                 ClearedStatus = record.ClearedStatus,
                 // QIF rows are indistinguishable from hand-entered ones by design; the batch id
                 // is the only marker, and it's what makes clear-and-re-import possible.

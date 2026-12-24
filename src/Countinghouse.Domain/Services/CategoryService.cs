@@ -70,7 +70,7 @@ public class CategoryService(IDbContextFactory<CountinghouseContext> factory)
 
         var inUse = await db.Transactions.Where(t => t.CategoryId == id).ToListAsync();
         foreach (var txn in inUse)
-            txn.CategoryId = null;
+            txn.AssignCategory(null, CategorySource.None);
 
         db.Categories.Remove(category);
         await db.SaveChangesAsync();

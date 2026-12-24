@@ -20,7 +20,7 @@
     <ApplicationIcon>wwwroot\favicon.ico</ApplicationIcon>
     <!-- The release version. Merging to main publishes whatever this says, so bump it on develop
          before the merge; an unbumped merge is skipped rather than overwriting a release. -->
-    <Version>0.5.0</Version>
+    <Version>0.6.0</Version>
   </PropertyGroup>
 
   <!-- The Razor SDK's implicit-using set is narrower than the Web SDK's, so these need to be
@@ -38,8 +38,11 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Wpf" Version="10.0.130" />
     <!-- Not pulled in automatically here the way a Web SDK project's framework reference would. -->
-    <PackageReference Include="Microsoft.AspNetCore.DataProtection" Version="10.0.15" />
-    <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.15" />
+    <PackageReference Include="Microsoft.AspNetCore.DataProtection" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.16" />
+    <!-- Pinned above the 10.0.0 that WebView.Wpf brings in through Components.Forms, which has a
+         known denial-of-service advisory. Drop this once WebView.Wpf references a patched version. -->
+    <PackageReference Include="Microsoft.Extensions.Validation" Version="10.0.16" />
     <!-- Installer and self-update from GitHub Releases. Keep in step with vpk in dotnet-tools.json. -->
     <PackageReference Include="Velopack" Version="1.2.161" />
   </ItemGroup>
