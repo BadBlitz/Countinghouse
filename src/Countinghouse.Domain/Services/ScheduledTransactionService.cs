@@ -18,7 +18,7 @@ public sealed record AccountForecast
 {
     public required int AccountId { get; init; }
 
-    // Today's balance plus the feed's pending rows, before any scheduled entry.
+    // Today's balance plus the feed's pending rows, before anything scheduled or dated ahead.
     public required decimal StartingBalance { get; init; }
 
     // Soonest first.
@@ -253,6 +253,15 @@ public class ScheduledTransactionService(IDbContextFactory<CountinghouseContext>
                 .ToListAsync())
             .ToLookup(t => t.AccountId, t => t.Amount);
 
+        // A manual balance is the sum of its register, future rows included. Those are held back
+        // until after today, or the projection would start from money that hasn't moved.
+        var future = (await db.Transactions.AsNoTracking()
+                .Where(t => accountIds.Contains(t.AccountId) && t.PostedDate > today
+                            && t.Account!.SimpleFinConnectionId == null)
+                .Select(t => new { t.AccountId, t.Amount })
+                .ToListAsync())
+            .ToLookup(t => t.AccountId, t => t.Amount);
+
         var nearby = (await UnmatchedAsync(db, accountIds,
                 entries.Min(s => s.ExpectedDate).AddDays(-PossibleMatchDaysBefore),
                 entries.Max(s => s.ExpectedDate).AddDays(PossibleMatchDaysAfter)))
@@ -260,17 +269,18 @@ public class ScheduledTransactionService(IDbContextFactory<CountinghouseContext>
 
         return entries.GroupBy(s => s.AccountId).ToDictionary(
             g => g.Key,
-            g => Project(g.First().Account!, g, pending[g.Key].Sum(), nearby, today));
+            g => Project(g.First().Account!, g, pending[g.Key].Sum(), future[g.Key].Sum(), nearby, today));
     }
 
     private static AccountForecast Project(
         Account account,
         IEnumerable<ScheduledTransaction> entries,
         decimal pending,
+        decimal future,
         ILookup<(int, decimal), Transaction> nearby,
         DateOnly today)
     {
-        var start = account.CurrentBalance + pending;
+        var start = account.CurrentBalance + pending - future;
         var balance = start;
         var (lowest, lowestDate) = (start, today);
         var rows = new List<ScheduledRow>();
@@ -280,6 +290,9 @@ public class ScheduledTransactionService(IDbContextFactory<CountinghouseContext>
                      .GroupBy(s => s.ExpectedDate < today ? today : s.ExpectedDate)
                      .OrderBy(g => g.Key))
         {
+            if (day.Key > today)
+                AddFuture();
+
             foreach (var entry in day.OrderBy(s => s.ExpectedDate).ThenBy(s => s.Id))
             {
                 var deducted = entry.IsInFeedBalance(account);
@@ -302,6 +315,8 @@ public class ScheduledTransactionService(IDbContextFactory<CountinghouseContext>
                 (lowest, lowestDate) = (balance, day.Key);
         }
 
+        AddFuture();
+
         return new AccountForecast
         {
             AccountId = account.Id,
@@ -315,6 +330,13 @@ public class ScheduledTransactionService(IDbContextFactory<CountinghouseContext>
             Minimum = account.MinimumBalance
                       ?? (account.AccountType is AccountType.Checking or AccountType.Savings ? 0m : null),
         };
+
+        // All at once, right after today: the same order the register lists them in.
+        void AddFuture()
+        {
+            balance += future;
+            future = 0m;
+        }
     }
 
     private static Task<List<Transaction>> UnmatchedAsync(

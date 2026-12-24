@@ -384,4 +384,22 @@ public class ScheduledTransactionServiceTests : IDisposable
 
         Assert.Equal(0, await _service.ConvertFutureEntriesAsync(account, bankDeducts: false, today: Today));
     }
+
+    // A manual balance already includes the register's future rows. They mustn't lift the balance
+    // that today's entries are paid from.
+    [Fact]
+    public async Task ManualAccountsFutureRowsCountOnlyAfterToday()
+    {
+        var account = await SeedAccountAsync(1000m, synced: false);
+        await SeedRowAsync(account, 900m, Today.AddDays(10));
+        await SeedEntryAsync(account, -150m, Today);
+        await SeedEntryAsync(account, -20m, Today.AddDays(12));
+
+        var forecast = await _service.GetForecastAsync(account, Today);
+
+        Assert.Equal(100m, forecast!.StartingBalance);
+        Assert.Equal([-50m, 830m], forecast.Rows.Select(r => r.ProjectedBalance));
+        Assert.Equal(-50m, forecast.LowestBalance);
+        Assert.Equal(830m, forecast.ProjectedBalance);
+    }
 }

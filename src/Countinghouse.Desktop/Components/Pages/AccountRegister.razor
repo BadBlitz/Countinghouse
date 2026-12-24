@@ -118,106 +118,75 @@ else
         </div>
     }
 
-    <div class="my-2">
-        <a class="btn btn-sm btn-outline-secondary" href="accounts/@Id/edit">Edit account</a>
-        <button class="btn btn-sm btn-outline-secondary" @onclick="() => showUpdateBalance = !showUpdateBalance">
-            Update balance
-        </button>
-        <a class="btn btn-sm btn-outline-secondary" href="accounts/@Id/import-history">Import history</a>
+    @* Entry forms first, the likelier one leading: on a synced account the feed brings in what has
+       already happened, so what's left to type is mostly what hasn't. *@
+    <div class="d-flex flex-wrap gap-1 my-2">
+        @if (ScheduledTransactionService.SchedulesFutureEntries(account))
+        {
+            @FormButton(EntryForm.Schedule, "Schedule a payment")
+            @FormButton(EntryForm.NewTransaction, "New transaction")
+        }
+        else
+        {
+            @FormButton(EntryForm.NewTransaction, "New transaction")
+            @if (account.SyncsTransactions)
+            {
+                @FormButton(EntryForm.Schedule, "Schedule a payment")
+            }
+        }
+        @FormButton(EntryForm.UpdateBalance, "Update balance")
         @if (account.SyncsTransactions)
         {
-            <button class="btn btn-sm btn-outline-secondary ms-1" @onclick="() => showSchedule = !showSchedule">
-                Schedule a payment
-            </button>
             <a class="btn btn-sm btn-outline-secondary" href="accounts/@Id/reconcile">
                 Reconcile@(openSession is not null ? " (in progress)" : "")
             </a>
         }
+        <a class="btn btn-sm btn-outline-secondary" href="accounts/@Id/import-history">Import history</a>
+        <a class="btn btn-sm btn-outline-secondary" href="accounts/@Id/edit">Edit account</a>
     </div>
 
-    @if (showSchedule)
+    @switch (openForm)
     {
-        <ScheduleForm @key="account.Id" Account="account" Categories="categories" OnAdded="RefreshAsync" />
-    }
-
-    @if (showUpdateBalance)
-    {
-        <div class="card my-2" style="max-width: 30rem;">
-            <div class="card-body">
-                <h6 class="card-title">Update Current Balance</h6>
-                <p class="text-muted small mb-2">
-                    Posts a "Balance Adjustment" transaction for the difference — useful for the mortgage
-                    or fixing drift, not for regular activity.
-                </p>
-                <div class="row g-2 align-items-end">
-                    <div class="col-auto">
-                        <label class="form-label mb-0 small">New balance</label>
-                        <input type="number" step="0.01" class="form-control form-control-sm" @bind="updateBalanceAmount" />
+        case EntryForm.Schedule:
+            <ScheduleForm @key="account.Id" Account="account" Categories="categories"
+                          OnAdded="() => AddedAsync(null)" OnClose="CloseForm" />
+            break;
+        case EntryForm.NewTransaction:
+            <NewTransactionForm @key="account.Id" Account="account" Categories="categories"
+                                OnAdded="AddedAsync" OnClose="CloseForm" />
+            break;
+        case EntryForm.UpdateBalance:
+            <div class="card my-2" style="max-width: 30rem;">
+                <div class="card-body">
+                    <h6 class="card-title">Update balance</h6>
+                    <p class="text-muted small mb-2">
+                        Posts a "Balance Adjustment" transaction for the difference — useful for the mortgage
+                        or fixing drift, not for regular activity.
+                    </p>
+                    <div class="row g-2 align-items-end">
+                        <div class="col-auto">
+                            <label class="form-label mb-0 small" for="balance-new">New balance</label>
+                            <input id="balance-new" type="number" step="0.01" class="form-control form-control-sm" @bind="updateBalanceAmount" />
+                        </div>
+                        <div class="col-auto">
+                            <label class="form-label mb-0 small" for="balance-date">As of</label>
+                            <input id="balance-date" type="date" class="form-control form-control-sm" @bind="updateBalanceDate" />
+                        </div>
                     </div>
-                    <div class="col-auto">
-                        <label class="form-label mb-0 small">As of</label>
-                        <input type="date" class="form-control form-control-sm" @bind="updateBalanceDate" />
-                    </div>
-                    <div class="col-auto">
+                    <div class="d-flex gap-2 mt-3">
                         <button class="btn btn-sm btn-primary" @onclick="ApplyBalanceUpdateAsync">Apply</button>
+                        <button class="btn btn-sm btn-outline-secondary" @onclick="ResetBalanceUpdate">Clear</button>
+                        <button class="btn btn-sm btn-outline-secondary" @onclick="CloseForm">Cancel</button>
                     </div>
                 </div>
             </div>
-        </div>
+            break;
     }
 
     @if (notice is not null)
     {
         <div class="alert alert-success py-1 mt-2">@notice</div>
     }
-
-    <h5 class="mt-3">New Transaction</h5>
-    <div class="row g-2 align-items-end mb-3">
-        <div class="col-auto">
-            <label class="form-label mb-0 small">Date</label>
-            <input type="date" class="form-control form-control-sm" @bind="newTxn.PostedDate" />
-        </div>
-        <div class="col-auto">
-            <label class="form-label mb-0 small">Payee</label>
-            <input class="form-control form-control-sm" @bind="newTxn.Payee" />
-        </div>
-        <div class="col-auto">
-            <label class="form-label mb-0 small">Chk #</label>
-            <input class="form-control form-control-sm" style="width: 5rem;" @bind="newTxn.CheckNumber" />
-        </div>
-        <div class="col-auto">
-            <label class="form-label mb-0 small">Category</label>
-            <select class="form-select form-select-sm" @bind="newTxn.CategoryId">
-                <option value="">(none)</option>
-                @foreach (var category in categories)
-                {
-                    <option value="@category.Id">@category.FullName</option>
-                }
-            </select>
-        </div>
-        <div class="col-auto">
-            <label class="form-label mb-0 small">Memo</label>
-            <input class="form-control form-control-sm" @bind="newTxn.Memo" />
-        </div>
-        <div class="col-auto">
-            <label class="form-label mb-0 small">Amount (+in / −out)</label>
-            <input type="number" step="0.01" class="form-control form-control-sm" @bind="newTxn.Amount" />
-        </div>
-        <div class="col-auto">
-            <button class="btn btn-sm btn-primary" @onclick="AddTransactionAsync">@(NewIsFuture ? "Schedule" : "Add")</button>
-        </div>
-        @if (NewIsFuture)
-        {
-            <div class="col-12 small">
-                That date is in the future, so this will be saved as a scheduled payment and matched to the real
-                transaction when it arrives.
-                <div class="form-check mb-0">
-                    <input type="checkbox" class="form-check-input" id="new-deducts" @bind="newBankDeducts" />
-                    <label class="form-check-label" for="new-deducts">The bank takes this out of the balance as soon as it's scheduled</label>
-                </div>
-            </div>
-        }
-    </div>
     @if (error is not null)
     {
         <div class="alert alert-danger py-1">@error</div>
@@ -226,91 +195,49 @@ else
     <table class="table table-sm table-hover align-middle register">
         <thead>
             <tr>
-                <th style="width: 7.5rem;">Date</th>
-                <th>Payee</th>
-                <th style="width: 4.5rem;">Chk #</th>
-                <th>Category</th>
-                <th>Memo</th>
-                <th style="width: 3rem;" title="Cleared status">Clr</th>
-                <th class="text-end" style="width: 7rem;">Amount</th>
-                <th class="text-end" style="width: 7.5rem;">Balance</th>
-                <th style="width: 8rem;"></th>
+                <th class="fit">Date</th>
+                <th class="text">Payee</th>
+                <th class="fit">Chk #</th>
+                <th class="text">Category</th>
+                <th class="text">Memo</th>
+                <th class="fit" title="Cleared status">Clr</th>
+                <th class="fit text-end">Amount</th>
+                <th class="fit text-end">Balance</th>
+                <th class="fit"></th>
             </tr>
         </thead>
-        @if (forecast is not null)
+        @if (futureScheduled.Count > 0)
         {
-            <ScheduledRows Account="account" Forecast="forecast" Categories="categories" OnChanged="RefreshAsync" />
+            <ScheduledRows Account="account" Rows="futureScheduled" Categories="categories" OnChanged="RefreshAsync" />
+        }
+        @if (futureRows.Count > 0)
+        {
+            <tbody>
+                @foreach (var row in futureRows)
+                {
+                    @RegisterRowView(row, dueScheduledTotal)
+                }
+            </tbody>
+        }
+        @if (futureScheduled.Count > 0 || futureRows.Count > 0)
+        {
+            <tbody class="today-line">
+                <tr><td colspan="9"><span>Today</span></td></tr>
+            </tbody>
+        }
+        @if (dueScheduled.Count > 0)
+        {
+            <ScheduledRows Account="account" Rows="dueScheduled" Categories="categories" OnChanged="RefreshAsync" />
         }
         <tbody>
-            @foreach (var row in Enumerable.Reverse(register))
+            @foreach (var row in pastRows)
             {
-                var txn = row.Transaction;
-                @if (editModel is not null && editModel.Id == txn.Id)
-                {
-                    <tr>
-                        <td><input type="date" class="form-control form-control-sm" @bind="editModel.PostedDate" /></td>
-                        <td><input class="form-control form-control-sm" @bind="editModel.Payee" /></td>
-                        <td><input class="form-control form-control-sm" @bind="editModel.CheckNumber" /></td>
-                        <td>
-                            <select class="form-select form-select-sm" @bind="editModel.CategoryId">
-                                <option value="">(none)</option>
-                                @foreach (var category in categories)
-                                {
-                                    <option value="@category.Id">@category.FullName</option>
-                                }
-                            </select>
-                        </td>
-                        <td><input class="form-control form-control-sm" @bind="editModel.Memo" /></td>
-                        <td>
-                            <select class="form-select form-select-sm" @bind="editModel.ClearedStatus">
-                                <option value="@ClearedStatus.Uncleared">&nbsp;</option>
-                                <option value="@ClearedStatus.Cleared">c</option>
-                                <option value="@ClearedStatus.Reconciled">R</option>
-                            </select>
-                        </td>
-                        <td><input type="number" step="0.01" class="form-control form-control-sm text-end" @bind="editModel.Amount" /></td>
-                        <td></td>
-                        <td class="text-nowrap">
-                            <button class="btn btn-sm btn-primary" @onclick="SaveEditAsync">Save</button>
-                            <button class="btn btn-sm btn-outline-secondary" @onclick="() => editModel = null">Cancel</button>
-                        </td>
-                    </tr>
-                }
-                else
-                {
-                    <tr>
-                        <td>@txn.PostedDate.ToString("M/d/yyyy")</td>
-                        <td>@txn.Payee</td>
-                        <td>@txn.CheckNumber</td>
-                        <td>@txn.Category?.FullName<CategoryGuessMarker Transaction="txn" /></td>
-                        <td class="text-muted">@txn.Memo</td>
-                        <td>@ClearedLabel(txn.ClearedStatus)</td>
-                        <td class="text-end @(txn.Amount < 0 ? "text-danger" : "")">@txn.Amount.ToString("C2")</td>
-                        <td class="text-end">@row.RunningBalance.ToString("C2")</td>
-                        <td class="text-nowrap">
-                            <button class="btn btn-sm btn-outline-secondary" @onclick="() => BeginEdit(txn)">Edit</button>
-                            @if (matchedIds.Contains(txn.Id))
-                            {
-                                <button class="btn btn-sm btn-outline-secondary"
-                                        title="Matched to a payment you scheduled. Unmatching puts the scheduled entry back."
-                                        @onclick="() => UnmatchAsync(txn.Id)">Unmatch</button>
-                            }
-                            @if (deleteConfirmId == txn.Id)
-                            {
-                                <button class="btn btn-sm btn-danger" @onclick="() => DeleteAsync(txn.Id)">Confirm</button>
-                            }
-                            else
-                            {
-                                <button class="btn btn-sm btn-outline-danger" @onclick="() => deleteConfirmId = txn.Id">Delete</button>
-                            }
-                        </td>
-                    </tr>
-                }
+                @RegisterRowView(row, 0m)
             }
             <tr class="table-light">
                 <td>@(account.OpeningBalanceDate?.ToString("M/d/yyyy"))</td>
                 <td colspan="6">Opening Balance</td>
-                <td class="text-end">@account.OpeningBalance.ToString("C2")</td>
+                <td class="text-end @Ink.For(account.OpeningBalance)">@account.OpeningBalance.ToString("C2")</td>
                 <td></td>
             </tr>
         </tbody>
@@ -323,7 +250,6 @@ else
     private Account? account;
     private List<RegisterRow> register = [];
     private List<Category> categories = [];
-    private Transaction newTxn = new();
     private Transaction? editModel;
     private int? deleteConfirmId;
     private ReconciliationSession? openSession;
@@ -331,31 +257,42 @@ else
     private AccountFeedHealth? feedHealth;
     private AccountForecast? forecast;
     private HashSet<int> matchedIds = [];
-    private bool showSchedule;
-    private bool showUpdateBalance;
+    private EntryForm openForm;
     private decimal updateBalanceAmount;
     private DateOnly updateBalanceDate = DateOnly.FromDateTime(DateTime.Today);
     private string? error;
     private string? notice;
     private (int Count, decimal Total) futureEntries;
     private bool convertBankDeducts;
-    private bool newBankDeducts;
 
-    private bool NewIsFuture => IsFutureHere(newTxn.PostedDate);
+    // The register newest first, split where the future starts. Scheduled entries due today or
+    // overdue go below the line with what has happened, still in their own style.
+    private List<ScheduledRow> futureScheduled = [];
+    private List<ScheduledRow> dueScheduled = [];
+    private List<RegisterRow> futureRows = [];
+    private List<RegisterRow> pastRows = [];
+
+    // Added to the balance on future register rows of a manual account, so the column carries on
+    // from the scheduled entries just below them.
+    private decimal dueScheduledTotal;
+
+    private enum EntryForm { None, Schedule, NewTransaction, UpdateBalance }
+
+    private static DateOnly Today => DateOnly.FromDateTime(DateTime.Today);
 
     private bool IsFutureHere(DateOnly date) =>
         account is not null
         && ScheduledTransactionService.SchedulesFutureEntries(account)
-        && date > DateOnly.FromDateTime(DateTime.Today);
+        && date > Today;
 
     protected override async Task OnParametersSetAsync()
     {
         categories = await CategoryService.GetCategoriesAsync();
         notice = null;
         convertBankDeducts = false;
-        ResetNewTransaction();
+        error = null;
+        openForm = EntryForm.None;
         await RefreshAsync();
-        newBankDeducts = account?.FeedDeductsScheduled ?? false;
     }
 
     private async Task RefreshAsync()
@@ -373,51 +310,50 @@ else
         futureEntries = ScheduledTransactionService.SchedulesFutureEntries(account)
             ? await ScheduledTransactionService.GetFutureEntriesAsync(Id)
             : default;
-        updateBalanceAmount = account.CurrentBalance;
+        var today = Today;
+        var scheduled = forecast?.Rows ?? [];
+        futureScheduled = scheduled.Where(r => r.Entry.ExpectedDate > today).ToList();
+        dueScheduled = scheduled.Where(r => r.Entry.ExpectedDate <= today).ToList();
+        dueScheduledTotal = account.IsSynced ? 0m : dueScheduled.Sum(r => r.Entry.Amount);
+        futureRows = register.Where(r => r.Transaction.PostedDate > today).Reverse().ToList();
+        pastRows = register.Where(r => r.Transaction.PostedDate <= today).Reverse().ToList();
+        ResetBalanceUpdate();
         editModel = null;
         deleteConfirmId = null;
     }
 
-    private void ResetNewTransaction() =>
-        newTxn = new Transaction
-        {
-            AccountId = Id,
-            PostedDate = DateOnly.FromDateTime(DateTime.Today),
-            Source = TransactionSource.Manual,
-        };
+    private void ResetBalanceUpdate()
+    {
+        updateBalanceAmount = account!.CurrentBalance;
+        updateBalanceDate = Today;
+    }
+
+    // One form at a time; a form's own button closes it again. Closing drops what was typed.
+    private void ToggleForm(EntryForm form)
+    {
+        openForm = openForm == form ? EntryForm.None : form;
+        notice = null;
+        ResetBalanceUpdate();
+    }
+
+    private void CloseForm() => ToggleForm(openForm);
+
+    // The form stays open for the next entry.
+    private async Task AddedAsync(string? message)
+    {
+        notice = message;
+        await RefreshAsync();
+    }
+
+    private RenderFragment FormButton(EntryForm form, string label) =>
+        @<button class="btn btn-sm btn-outline-secondary @(openForm == form ? "active" : "")"
+                 aria-expanded="@(openForm == form ? "true" : "false")" @onclick="() => ToggleForm(form)">@label</button>;
 
     private async Task ConvertFutureEntriesAsync()
     {
         var moved = await ScheduledTransactionService.ConvertFutureEntriesAsync(Id, convertBankDeducts);
         notice = $"Moved {moved} to scheduled payments.";
         convertBankDeducts = false;
-        await RefreshAsync();
-    }
-
-    private async Task AddTransactionAsync()
-    {
-        error = null;
-        notice = null;
-        if (string.IsNullOrWhiteSpace(newTxn.Payee))
-        {
-            error = "Payee is required.";
-            return;
-        }
-        newTxn.Payee = newTxn.Payee.Trim();
-        if (NewIsFuture)
-        {
-            error = await ScheduledTransactionService.AddAsync(
-                ScheduledTransactionService.FromTransaction(newTxn, newBankDeducts));
-            if (error is not null)
-                return;
-            notice = "Saved as a scheduled payment.";
-        }
-        else
-        {
-            await TransactionService.AddTransactionAsync(newTxn);
-        }
-        ResetNewTransaction();
-        newBankDeducts = account!.FeedDeductsScheduled;
         await RefreshAsync();
     }
 
@@ -476,7 +412,7 @@ else
     private async Task ApplyBalanceUpdateAsync()
     {
         await AccountService.UpdateBalanceAsync(Id, updateBalanceAmount, updateBalanceDate);
-        showUpdateBalance = false;
+        openForm = EntryForm.None;
         await RefreshAsync();
     }
 
@@ -485,5 +421,72 @@ else
         ClearedStatus.Cleared => "c",
         ClearedStatus.Reconciled => "R",
         _ => "",
+    };
+
+    private RenderFragment RegisterRowView(RegisterRow row, decimal carried) => __builder =>
+    {
+        var txn = row.Transaction;
+        var balance = row.RunningBalance + carried;
+        @if (editModel is not null && editModel.Id == txn.Id)
+        {
+            <tr>
+                <td><input type="date" class="form-control form-control-sm" @bind="editModel.PostedDate" /></td>
+                <td><input class="form-control form-control-sm" @bind="editModel.Payee" /></td>
+                <td><input class="form-control form-control-sm" @bind="editModel.CheckNumber" /></td>
+                <td>
+                    <select class="form-select form-select-sm" @bind="editModel.CategoryId">
+                        <option value="">(none)</option>
+                        @foreach (var category in categories)
+                        {
+                            <option value="@category.Id">@category.FullName</option>
+                        }
+                    </select>
+                </td>
+                <td><input class="form-control form-control-sm" @bind="editModel.Memo" /></td>
+                <td>
+                    <select class="form-select form-select-sm" @bind="editModel.ClearedStatus">
+                        <option value="@ClearedStatus.Uncleared">&nbsp;</option>
+                        <option value="@ClearedStatus.Cleared">c</option>
+                        <option value="@ClearedStatus.Reconciled">R</option>
+                    </select>
+                </td>
+                <td><input type="number" step="0.01" class="form-control form-control-sm text-end" @bind="editModel.Amount" /></td>
+                <td></td>
+                <td>
+                    <button class="btn btn-sm btn-primary" @onclick="SaveEditAsync">Save</button>
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="() => editModel = null">Cancel</button>
+                </td>
+            </tr>
+        }
+        else
+        {
+            <tr>
+                <td>@txn.PostedDate.ToString("M/d/yyyy")</td>
+                <td>@txn.Payee</td>
+                <td>@txn.CheckNumber</td>
+                <td>@txn.Category?.FullName<CategoryGuessMarker Transaction="txn" /></td>
+                <td class="text-muted">@txn.Memo</td>
+                <td>@ClearedLabel(txn.ClearedStatus)</td>
+                <td class="text-end @Ink.For(txn.Amount)">@txn.Amount.ToString("C2")</td>
+                <td class="text-end @Ink.For(balance)">@balance.ToString("C2")</td>
+                <td>
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="() => BeginEdit(txn)">Edit</button>
+                    @if (matchedIds.Contains(txn.Id))
+                    {
+                        <button class="btn btn-sm btn-outline-secondary"
+                                title="Matched to a payment you scheduled. Unmatching puts the scheduled entry back."
+                                @onclick="() => UnmatchAsync(txn.Id)">Unmatch</button>
+                    }
+                    @if (deleteConfirmId == txn.Id)
+                    {
+                        <button class="btn btn-sm btn-danger" @onclick="() => DeleteAsync(txn.Id)">Confirm</button>
+                    }
+                    else
+                    {
+                        <button class="btn btn-sm btn-outline-danger" @onclick="() => deleteConfirmId = txn.Id">Delete</button>
+                    }
+                </td>
+            </tr>
+        }
     };
 }

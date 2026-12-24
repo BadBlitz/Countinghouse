@@ -179,7 +179,7 @@ else
                                     </td>
                                     <td class="text-end">@account.ProtectedByUserEdit</td>
                                 }
-                                <td class="text-end">@account.Balance.ToString("C")</td>
+                                <td class="text-end @Ink.For(account.Balance)">@account.Balance.ToString("C")</td>
                             </tr>
                         }
                     </tbody>
@@ -285,7 +285,7 @@ else
                         <tr>
                             <td>@remote.Name <span class="text-muted small">@remote.Id</span></td>
                             <td>@remote.Institution</td>
-                            <td class="text-end">@remote.Balance.ToString("C")</td>
+                            <td class="text-end @Ink.For(remote.Balance)">@remote.Balance.ToString("C")</td>
                             <td>
                                 <select class="form-select form-select-sm"
                                         disabled="@busy"
