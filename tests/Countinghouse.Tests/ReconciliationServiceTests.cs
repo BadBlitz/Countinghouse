@@ -525,6 +525,7 @@ public class ReconciliationServiceTests : IDisposable
         Assert.NotNull(adjustment.Category);
         Assert.Equal(AccountService.AdjustmentCategoryName, adjustment.Category!.Name);
         Assert.Equal(CategoryType.Transfer, adjustment.Category.CategoryType);
+        Assert.Equal(CategorySource.User, adjustment.CategorySource);
 
         var reloadedAccount = await _accounts.GetAccountAsync(account.Id);
         Assert.Equal(1030m, reloadedAccount!.CurrentBalance);

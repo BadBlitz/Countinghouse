@@ -70,6 +70,7 @@ public class CategoryServiceTests : IDisposable
                 PostedDate = new DateOnly(2026, 1, 5),
                 Payee = "Store",
                 CategoryId = category!.Id,
+                CategorySource = CategorySource.User,
             };
             db.Transactions.Add(txn);
             await db.SaveChangesAsync();
@@ -82,5 +83,6 @@ public class CategoryServiceTests : IDisposable
         await using var check = _db.CreateDbContext();
         var reloaded = await check.Transactions.FindAsync(txnId);
         Assert.Null(reloaded!.CategoryId);
+        Assert.Equal(CategorySource.None, reloaded.CategorySource);
     }
 }

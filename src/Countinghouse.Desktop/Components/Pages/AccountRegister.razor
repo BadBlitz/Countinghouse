@@ -212,7 +212,7 @@ else
                         <td>@txn.PostedDate.ToString("M/d/yyyy")</td>
                         <td>@txn.Payee</td>
                         <td>@txn.CheckNumber</td>
-                        <td>@txn.Category?.FullName</td>
+                        <td>@txn.Category?.FullName<CategoryGuessMarker Transaction="txn" /></td>
                         <td class="text-muted">@txn.Memo</td>
                         <td>@ClearedLabel(txn.ClearedStatus)</td>
                         <td class="text-end @(txn.Amount < 0 ? "text-danger" : "")">@txn.Amount.ToString("C2")</td>

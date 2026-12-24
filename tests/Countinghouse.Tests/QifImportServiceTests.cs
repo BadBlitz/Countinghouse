@@ -68,6 +68,20 @@ public class QifImportServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Import_MarksFiledRowsAsImportAndUnfiledRowsAsNone()
+    {
+        var account = await CreateCheckingAsync();
+
+        await _import.ImportAsync(account.Id, Bank());
+
+        await using var db = _db.CreateDbContext();
+        var rows = await db.Transactions.Where(t => t.AccountId == account.Id).ToListAsync();
+        Assert.Contains(rows, r => r.CategoryId is not null);
+        Assert.All(rows, r => Assert.Equal(
+            r.CategoryId is null ? CategorySource.None : CategorySource.Import, r.CategorySource));
+    }
+
+    [Fact]
     public async Task Import_CarriesDateAmountPayeeMemoCheckNumberAndClearedStatus()
     {
         var account = await CreateCheckingAsync();

@@ -2,6 +2,7 @@
 @inject TransactionService TransactionService
 @inject CategoryService CategoryService
 @inject AccountService AccountService
+@inject HistoryCategorizer HistoryCategorizer
 
 <PageTitle>Uncategorized - Countinghouse</PageTitle>
 
@@ -13,6 +14,70 @@
     <a href="settings/rules">categorization rule</a> handles it in bulk instead; this page is for
     the ones that genuinely differ per purchase.
 </p>
+
+<div class="mb-3">
+    @if (preview is null)
+    {
+        <button class="btn btn-sm btn-outline-secondary" @onclick="PreviewAsync" disabled="@busy">
+            Categorize from history
+        </button>
+        <span class="text-muted small ms-2">
+            Fills in payees you've filed the same way at least
+            @HistoryCategorizer.MinShare.ToString("P0") of the time, over at least
+            @HistoryCategorizer.MinSamples transactions. You'll see the count first.
+        </span>
+    }
+    else
+    {
+        <div class="card" style="max-width: 44rem;">
+            <div class="card-body py-2">
+                @if (preview.Considered == 0)
+                {
+                    <p class="mb-2">Nothing is uncategorized, so there's nothing to fill in.</p>
+                }
+                else
+                {
+                    <p class="mb-2">
+                        Across all accounts, would categorize <strong>@preview.Categorized</strong>
+                        of @preview.Considered;
+                        @preview.Left @(preview.Left == 1 ? "is a tossup or has" : "are tossups or have") too little history.
+                        @if (preview.Transfers > 0)
+                        {
+                            <span>
+                                @preview.Transfers @(preview.Transfers == 1 ? "looks like a transfer" : "look like transfers"),
+                                which are left for you to file.
+                            </span>
+                        }
+                        @if (preview.CoveredByRule > 0)
+                        {
+                            <span>
+                                @preview.CoveredByRule more match a rule that hasn't been applied yet —
+                                <a href="settings/rules">apply the rules</a> for those.
+                            </span>
+                        }
+                    </p>
+                    <p class="text-muted small mb-2">
+                        Each one is marked <span class="guess-marker ms-0">auto</span> until you confirm
+                        or change it, and nothing you've already categorized is touched.
+                    </p>
+                }
+                <button class="btn btn-sm btn-primary" @onclick="ApplyHistoryAsync"
+                        disabled="@(busy || preview.Categorized == 0)">
+                    Categorize @preview.Categorized
+                </button>
+                <button class="btn btn-sm btn-outline-secondary" @onclick="() => preview = null" disabled="@busy">
+                    Cancel
+                </button>
+            </div>
+        </div>
+    }
+    @if (historyNotice is not null)
+    {
+        <div class="alert alert-success py-2 mt-2 mb-0">
+            @historyNotice <a href="transactions/auto-categorized">Review auto categories</a>
+        </div>
+    }
+</div>
 
 @if (rows is null)
 {
@@ -79,6 +144,7 @@ else
                             </select>
                         </td>
                         <td class="text-nowrap small">
+                            <CategoryGuessMarker Transaction="txn" />
                             @if (saved.Contains(txn.Id))
                             {
                                 <span class="text-success">&#x2713; saved</span>
@@ -117,6 +183,10 @@ else
     // which would make a mis-click both invisible and unrecoverable without a reload.
     private readonly HashSet<int> saved = [];
 
+    private HistoryCategorization? preview;
+    private string? historyNotice;
+    private bool busy;
+
     protected override async Task OnInitializedAsync()
     {
         categories = await CategoryService.GetCategoriesAsync();
@@ -127,6 +197,7 @@ else
     private async Task RefreshAsync()
     {
         saved.Clear();
+        historyNotice = null;
         rows = await TransactionService.GetUncategorizedAsync(
             accountFilter == 0 ? null : accountFilter, Limit);
         total = await TransactionService.CountUncategorizedAsync();
@@ -138,14 +209,61 @@ else
     private async Task AssignAsync(Transaction txn, string? value)
     {
         var categoryId = int.TryParse(value, out var parsed) ? parsed : (int?)null;
-        await TransactionService.SetCategoryAsync(txn.Id, categoryId);
+        if (!await TransactionService.SetCategoryAsync(txn.Id, categoryId))
+        {
+            // Deleted from another page since this one loaded; showing it as saved would be wrong.
+            await RefreshAsync();
+            return;
+        }
 
-        txn.CategoryId = categoryId;
+        txn.AssignCategory(categoryId, CategorySource.User);
         if (categoryId is null)
             saved.Remove(txn.Id);
         else
             saved.Add(txn.Id);
 
         total = await TransactionService.CountUncategorizedAsync();
+    }
+
+    private async Task PreviewAsync()
+    {
+        busy = true;
+        historyNotice = null;
+        try
+        {
+            preview = await HistoryCategorizer.PreviewAsync();
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    // The filled-in rows stay on the page with their guessed category and the auto marker, the
+    // same way hand-filed rows stay, so the result can be looked over before anything vanishes.
+    private async Task ApplyHistoryAsync()
+    {
+        busy = true;
+        try
+        {
+            var result = await HistoryCategorizer.ApplyAllAsync();
+            var byId = result.Guesses.ToDictionary(g => g.TransactionId);
+            foreach (var txn in rows ?? [])
+            {
+                if (!byId.TryGetValue(txn.Id, out var guess))
+                    continue;
+                txn.AssignGuess(guess.CategoryId, guess.Confidence, guess.EvidenceCount);
+            }
+
+            preview = null;
+            historyNotice = result.Categorized == 1
+                ? "Categorized 1 transaction from history, across all accounts."
+                : $"Categorized {result.Categorized} transactions from history, across all accounts.";
+            total = await TransactionService.CountUncategorizedAsync();
+        }
+        finally
+        {
+            busy = false;
+        }
     }
 }
