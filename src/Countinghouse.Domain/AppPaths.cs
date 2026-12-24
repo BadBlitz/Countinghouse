@@ -18,6 +18,9 @@ public static class AppPaths
     // accounts get created through the ordinary account form instead.
     public static string AccountPlanPath => Path.Combine(DataDirectory, "accounts.json");
 
+    // The main window's last size and position.
+    public static string WindowPlacementPath => Path.Combine(DataDirectory, "window.json");
+
     // Backups are staged here before being copied to their real destination, which doubles as a
     // local copy that survives the destination being unreachable.
     //
