@@ -1,6 +1,7 @@
 using System.Net;
 using System.Globalization;
 using Countinghouse.Domain.Entities;
+using Countinghouse.Domain.Services;
 using Countinghouse.SimpleFin;
 
 namespace Countinghouse.Tests;
@@ -900,5 +901,28 @@ public class SimpleFinSyncServiceTests : IDisposable
         Assert.Equal(0, result.Accounts[0].ScheduledMatched);
         await using var db = _db.CreateDbContext();
         Assert.All(db.ScheduledTransactions, s => Assert.True(s.IsOpen));
+    }
+
+    // Without the conversion the real payment lands beside the hand-entered row.
+    [Fact]
+    public async Task ConvertedFutureEntryIsMatchedWhenThePaymentArrives()
+    {
+        var (connectionId, accountId) = await SeedAsync();
+        await using (var db = _db.CreateDbContext())
+        {
+            db.Transactions.Add(new Transaction
+            {
+                AccountId = accountId, Amount = -80m, PostedDate = new DateOnly(2026, 8, 10), Payee = "Electric bill",
+            });
+            await db.SaveChangesAsync();
+        }
+        await new ScheduledTransactionService(_db).ConvertFutureEntriesAsync(
+            accountId, bankDeducts: false, today: new DateOnly(2026, 8, 1));
+
+        await ServiceFor(Response("remote-1", 500m, Txn("TXN-1", 2026, 8, 10, -80m))).SyncConnectionAsync(connectionId);
+
+        await using var check = _db.CreateDbContext();
+        Assert.Equal("Electric bill", check.Transactions.Single().Payee);
+        Assert.NotNull(check.ScheduledTransactions.Single().MatchedTransactionId);
     }
 }

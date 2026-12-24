@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Countinghouse.Domain.Data;
 using Countinghouse.Domain.Entities;
@@ -48,6 +49,75 @@ public class ScheduledTransactionService(IDbContextFactory<CountinghouseContext>
 
     // How far either side of the expected date the by-hand match list reaches.
     public const int ManualMatchDays = 30;
+
+    // A hand-entered register row dated after today: money that hasn't moved, entered as if it had.
+    // Rows from the feed or an import are the bank's or Quicken's word and aren't second-guessed.
+    public static Expression<Func<Transaction, bool>> IsFutureHandEntry(DateOnly today) =>
+        t => t.PostedDate > today && t.Source == TransactionSource.Manual && t.ImportBatchId == null;
+
+    // Whether a future-dated entry on this account belongs here rather than in the register. Only
+    // where a sync will bring the real transaction: with no feed there is nothing to match it to,
+    // and on a manual account the register is the balance.
+    public static bool SchedulesFutureEntries(Account account) =>
+        account.IsSynced && account.SyncsTransactions;
+
+    // How many rows ConvertFutureEntriesAsync would move, and what they add up to.
+    public async Task<(int Count, decimal Total)> GetFutureEntriesAsync(int accountId, DateOnly? today = null)
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        var amounts = await Convertible(db, accountId, today ?? Today).Select(t => t.Amount).ToListAsync();
+        return (amounts.Count, amounts.Sum());
+    }
+
+    // Replaces hand-entered future rows with scheduled entries, so the real transaction is matched
+    // when it arrives instead of landing beside them. Returns how many were moved.
+    //
+    // bankDeducts is the caller's to ask about: whether the bank has already taken these out can't
+    // be read off the rows, and guessing yes would overstate the projected balance.
+    public async Task<int> ConvertFutureEntriesAsync(
+        int accountId, bool bankDeducts, int? onlyTransactionId = null, DateOnly? today = null)
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        var rows = await Convertible(db, accountId, today ?? Today)
+            .Where(t => onlyTransactionId == null || t.Id == onlyTransactionId)
+            .ToListAsync();
+        if (rows.Count == 0)
+            return 0;
+
+        foreach (var row in rows)
+        {
+            var entry = new ScheduledTransaction { AccountId = accountId, CreatedAt = DateTime.Now };
+            CopyEditable(FromTransaction(row, bankDeducts), entry);
+            db.ScheduledTransactions.Add(entry);
+        }
+        db.Transactions.RemoveRange(rows);
+        await db.SaveChangesAsync();
+        await BalanceCalculator.RecalculateAsync(db, accountId);
+        return rows.Count;
+    }
+
+    // An entry has no check number of its own, so one is kept in the memo.
+    public static ScheduledTransaction FromTransaction(Transaction row, bool bankDeducts) => new()
+    {
+        AccountId = row.AccountId,
+        ExpectedDate = row.PostedDate,
+        Amount = row.Amount,
+        Payee = row.Payee,
+        Memo = string.IsNullOrWhiteSpace(row.CheckNumber)
+            ? row.Memo
+            : $"Check {row.CheckNumber.Trim()} {row.Memo}".Trim(),
+        CategoryId = row.CategoryId,
+        BankDeducts = bankDeducts,
+    };
+
+    // Reconciled rows are part of a closed statement, and a matched row already has its entry.
+    private static IQueryable<Transaction> Convertible(CountinghouseContext db, int accountId, DateOnly today) =>
+        db.Transactions
+            .Where(IsFutureHandEntry(today))
+            .Where(t => t.AccountId == accountId
+                        && t.ClearedStatus != ClearedStatus.Reconciled
+                        && t.Account!.SimpleFinConnectionId != null
+                        && !db.ScheduledTransactions.Any(s => s.MatchedTransactionId == t.Id));
 
     // Returns an error message, or null when it saved.
     public async Task<string?> AddAsync(ScheduledTransaction entry)
