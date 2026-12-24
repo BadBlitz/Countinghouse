@@ -122,6 +122,11 @@ public sealed class SimpleFinSyncService(
             .Where(r => r.IsEnabled)
             .ToListAsync(cancellationToken);
 
+        // Before the new rows arrive, so a payment that came due since the app was opened has an
+        // entry for them to match.
+        await ScheduledSeriesGenerator.GenerateAsync(
+            db, DateOnly.FromDateTime(DateTime.Today), cancellationToken);
+
         var results = new List<AccountSyncResult>();
         var inserted = new List<Transaction>();
         var unmapped = new List<string>();
@@ -231,6 +236,13 @@ public sealed class SimpleFinSyncService(
                     protectedCount++;
                     row.Pending = remoteTransaction.Pending;
                     continue;
+                }
+
+                // A pending amount can change when it posts, and a recurring payment follows it.
+                if (row.Amount != remoteTransaction.Amount && scheduled.TryGetValue(row.Id, out var settled))
+                {
+                    await ScheduledSeriesGenerator.FollowAmountAsync(
+                        db, settled, remoteTransaction.Amount, cancellationToken);
                 }
 
                 row.Amount = remoteTransaction.Amount;

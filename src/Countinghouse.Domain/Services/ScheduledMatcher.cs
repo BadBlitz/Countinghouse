@@ -27,12 +27,14 @@ public static class ScheduledMatcher
         var rowsByKey = newRows.ToLookup(t => (t.Amount, t.PostedDate));
 
         var linked = 0;
-        foreach (var entries in open.GroupBy(s => (s.Amount, s.ExpectedDate)))
+        foreach (var entries in open.GroupBy(s => (s.Amount, s.ExpectedDate)).OrderBy(g => g.Key.ExpectedDate))
         {
             var rows = rowsByKey[entries.Key].ToList();
             if (rows.Count != 1 || entries.Count() != 1)
                 continue;
             Link(entries.Single(), rows[0]);
+            await ScheduledSeriesGenerator.FollowAmountAsync(
+                db, entries.Single(), rows[0].Amount, cancellationToken);
             linked++;
         }
         return linked;
