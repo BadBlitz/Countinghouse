@@ -99,7 +99,8 @@ Reads use `AsNoTracking()`. Writes re-fetch the tracked entity by id and mutate 
 ## Runtime data
 
 Everything lives in `%LOCALAPPDATA%\Countinghouse\` (`AppPaths`): `countinghouse.db`, the Data
-Protection key ring in `keys\`, the optional `accounts.json` account plan, local backup copies in
+Protection key ring in `keys\`, the optional `accounts.json` account plan, the window's last size
+and position in `window.json`, local backup copies in
 `backups\`, and `crash.log`. Nothing is ever written inside the repo. Migrations run automatically
 at startup.
 
