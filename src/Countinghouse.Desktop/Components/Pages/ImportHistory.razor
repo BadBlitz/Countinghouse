@@ -96,7 +96,7 @@ else
                         </dd>
                         <dt class="col-7">Amount total</dt><dd class="col-5">@preview.AmountTotal.ToString("C2")</dd>
                         <dt class="col-7">Projected balance after import</dt>
-                        <dd class="col-5">@preview.ProjectedBalance.ToString("C2")</dd>
+                        <dd class="col-5 @Ink.For(preview.ProjectedBalance)">@preview.ProjectedBalance.ToString("C2")</dd>
                         <dt class="col-7">Uncleared / cleared / reconciled</dt>
                         <dd class="col-5">@preview.UnclearedCount.ToString("N0") / @preview.ClearedCount.ToString("N0") / @preview.ReconciledCount.ToString("N0")</dd>
                         <dt class="col-7">Uncategorized</dt><dd class="col-5">@preview.UncategorizedCount.ToString("N0")</dd>

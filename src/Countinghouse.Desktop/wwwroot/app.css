@@ -181,20 +181,99 @@ h1:focus {
     overflow-wrap: break-word;
 }
 
-/* In the register, long payees and memos wrap rather than push the table past the window. */
-.table.register td:not(.text-end) {
+/* The register takes the whole window; other pages keep the layout's limit, which suits prose and
+   small tables better. */
+main.content:has(> .register) {
+    max-width: none;
+}
+
+/* Dates, figures and buttons are as wide as their content and never wrap. Payee, category and memo
+   share everything left over. */
+.register th.fit {
+    width: 1%;
+}
+
+.register td {
+    white-space: nowrap;
+}
+
+    .register td:nth-child(2), .register td:nth-child(3), .register td:nth-child(4), .register td:nth-child(5) {
+        white-space: normal;
+    }
+
+/* `anywhere` lets one long unbroken payee break rather than push the table past the window. It also
+   lets a column shrink below an ordinary word, which the minimum widths prevent. */
+.register td:not(.text-end) {
     overflow-wrap: anywhere;
 }
 
-/* Scheduled entries: expected, not posted. Set apart from the register proper by a heavier rule. */
+.register .btn, .register .badge {
+    white-space: nowrap;
+}
+
+.register th.text {
+    min-width: 6.5rem;
+}
+
+.register input[type=date] {
+    min-width: 8.5rem;
+}
+
+.register input[type=number] {
+    min-width: 6.5rem;
+}
+
+.register td .form-select {
+    min-width: 3.5rem;
+}
+
+@media (max-width: 1150px) {
+    main.content:has(> .register) {
+        padding-left: 1.25rem;
+        padding-right: 1.25rem;
+    }
+
+    .register th.text {
+        min-width: 0;
+    }
+
+    /* Row buttons stack rather than run off the edge. */
+    .register td:last-child {
+        white-space: normal;
+    }
+
+    .table.register {
+        font-size: 0.875rem;
+    }
+
+        .table.register > :not(caption) > * > * {
+            padding-left: 0.25rem;
+            padding-right: 0.25rem;
+        }
+}
+
+/* Where the future ends. Labelled, so it doesn't rest on colour. */
+.table > tbody.today-line td {
+    padding: 0.5rem 0 0;
+    border-bottom: 3px solid var(--green);
+    line-height: 1;
+}
+
+.today-line span {
+    display: inline-block;
+    padding: 0.25rem 0.6rem;
+    background: var(--green);
+    color: #fff;
+    font-size: 0.75rem;
+    font-weight: 600;
+    border-radius: 0.25rem 0.25rem 0 0;
+}
+
+/* Scheduled entries: expected, not posted. */
 .table > tbody.scheduled {
     --bs-table-color: var(--ink-soft);
     font-style: italic;
 }
-
-    .table > tbody.scheduled > tr:last-child > td {
-        border-bottom: 2px solid var(--rule-strong);
-    }
 
     .table > tbody.scheduled .badge, .table > tbody.scheduled .btn, .table > tbody.scheduled .form-control,
     .table > tbody.scheduled .form-select {

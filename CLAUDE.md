@@ -137,12 +137,15 @@ Bootstrap's variables rather than restyling pages one by one. New pages pick it 
 Bootstrap classes.
 
 - **Red ink means a negative amount, and nothing else.** Don't colour a positive figure red because
-  it's spending. Warnings use amber; errors use the red wash with a left rule.
+  it's spending. Balances follow the same rule as amounts (`Ink.For`). Warnings use amber; errors use
+  the red wash with a left rule.
 - Page titles use Libre Caslon Text, and so does the wordmark; everything else is Public Sans with
   tabular figures, so money columns line up. Both fonts are bundled in `wwwroot/fonts` (SIL OFL)
   because the app must render offline.
 - Headings, buttons and nav labels use sentence case.
 - The dashboard's double rule under net worth is the one flourish. Keep other pages quiet.
+- The register is the one page without a width limit. The green "Today" line in it separates what's
+  dated ahead from the rest; scheduled entries due today or overdue sit below it.
 - The logo is `wwwroot/logo.svg`: a house with a five-bar tally. `favicon.ico` (the exe, window
   and installer icon) carries a simplified three-bar version at 16 and 24 px, where the full
   tally blurs.
@@ -191,6 +194,8 @@ moved. `ScheduledTransactionService` handles entry, matching by hand and the pro
   entries take the default from `Account.FeedDeductsScheduled` (on for synced checking accounts).
 - Projection = `CurrentBalance` + pending rows + every open entry not already deducted, with no date
   limit. A pending row matched to a `BankDeducts` entry is left out, or it would count twice.
+- A manual account's `CurrentBalance` includes its future-dated rows, so the projection holds them
+  back until after today.
 - **The sync auto-matches on exact amount and exact date only**, new rows only, one candidate on
   each side. Anything looser is a "possible match" the user confirms, and until then both the entry
   and the real row count.

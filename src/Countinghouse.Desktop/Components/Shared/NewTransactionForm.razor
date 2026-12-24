@@ -1,0 +1,120 @@
+@inject TransactionService TransactionService
+@inject ScheduledTransactionService ScheduledTransactionService
+
+<div class="card my-2">
+    <div class="card-body">
+        <h6 class="card-title">New transaction</h6>
+        <p class="text-muted small mb-2">For something that has already happened and that the bank feed won't bring in.</p>
+        <div class="row g-2 align-items-end">
+            <div class="col-auto">
+                <label class="form-label mb-0 small" for="new-date">Date</label>
+                <input id="new-date" type="date" class="form-control form-control-sm" @bind="txn.PostedDate" />
+            </div>
+            <div class="col-auto">
+                <label class="form-label mb-0 small" for="new-payee">Payee</label>
+                <input id="new-payee" class="form-control form-control-sm" @bind="txn.Payee" />
+            </div>
+            <div class="col-auto">
+                <label class="form-label mb-0 small" for="new-check">Chk #</label>
+                <input id="new-check" class="form-control form-control-sm" style="width: 5rem;" @bind="txn.CheckNumber" />
+            </div>
+            <div class="col-auto">
+                <label class="form-label mb-0 small" for="new-category">Category</label>
+                <select id="new-category" class="form-select form-select-sm" @bind="txn.CategoryId">
+                    <option value="">(none)</option>
+                    @foreach (var category in Categories)
+                    {
+                        <option value="@category.Id">@category.FullName</option>
+                    }
+                </select>
+            </div>
+            <div class="col-auto">
+                <label class="form-label mb-0 small" for="new-memo">Memo</label>
+                <input id="new-memo" class="form-control form-control-sm" @bind="txn.Memo" />
+            </div>
+            <div class="col-auto">
+                <label class="form-label mb-0 small" for="new-amount">Amount (+in / −out)</label>
+                <input id="new-amount" type="number" step="0.01" class="form-control form-control-sm" @bind="txn.Amount" />
+            </div>
+        </div>
+        @if (IsFuture)
+        {
+            <div class="small mt-2">
+                That date is in the future, so this will be saved as a scheduled payment and matched to the real
+                transaction when it arrives.
+                <div class="form-check mb-0">
+                    <input type="checkbox" class="form-check-input" id="new-deducts" @bind="bankDeducts" />
+                    <label class="form-check-label" for="new-deducts">The bank takes this out of the balance as soon as it's scheduled</label>
+                </div>
+            </div>
+        }
+        @if (error is not null)
+        {
+            <div class="alert alert-danger py-1 mt-2 mb-0">@error</div>
+        }
+        <div class="d-flex gap-2 mt-3">
+            <button class="btn btn-sm btn-primary" @onclick="AddAsync">@(IsFuture ? "Schedule" : "Add")</button>
+            <button class="btn btn-sm btn-outline-secondary" @onclick="Clear">Clear</button>
+            <button class="btn btn-sm btn-outline-secondary" @onclick="OnClose">Cancel</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Account Account { get; set; } = default!;
+    [Parameter, EditorRequired] public List<Category> Categories { get; set; } = default!;
+
+    // Raised after a save, with a message to show when it didn't go where the form's title says.
+    [Parameter] public EventCallback<string?> OnAdded { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private Transaction txn = new();
+    private bool bankDeducts;
+    private string? error;
+
+    private bool IsFuture =>
+        ScheduledTransactionService.SchedulesFutureEntries(Account)
+        && txn.PostedDate > DateOnly.FromDateTime(DateTime.Today);
+
+    protected override void OnInitialized() => Clear();
+
+    private void Clear()
+    {
+        error = null;
+        bankDeducts = Account.FeedDeductsScheduled;
+        txn = new Transaction
+        {
+            AccountId = Account.Id,
+            PostedDate = DateOnly.FromDateTime(DateTime.Today),
+            Source = TransactionSource.Manual,
+        };
+    }
+
+    private async Task AddAsync()
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(txn.Payee))
+        {
+            error = "Payee is required.";
+            return;
+        }
+
+        txn.Payee = txn.Payee.Trim();
+        string? notice = null;
+        if (IsFuture)
+        {
+            error = await ScheduledTransactionService.AddAsync(
+                ScheduledTransactionService.FromTransaction(txn, bankDeducts));
+            if (error is not null)
+                return;
+            notice = "Saved as a scheduled payment.";
+        }
+        else
+        {
+            await TransactionService.AddTransactionAsync(txn);
+        }
+
+        Clear();
+        await OnAdded.InvokeAsync(notice);
+    }
+}

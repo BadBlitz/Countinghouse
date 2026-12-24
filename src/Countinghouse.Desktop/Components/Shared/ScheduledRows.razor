@@ -1,11 +1,11 @@
 @inject ScheduledTransactionService ScheduledTransactionService
 
-@* The open scheduled entries, as the first group of rows in an account's register table. They sit
+@* Open scheduled entries, as a group of rows in an account's register table. They sit
    in the register's own columns so the projected balance reads on from the real one, and in muted
    italics because none of it has happened yet. Furthest away first, matching the register. *@
 
 <tbody class="scheduled">
-    @foreach (var row in Forecast.Rows.Reverse())
+    @foreach (var row in Rows.Reverse())
     {
         var entry = row.Entry;
         @if (editModel is not null && editModel.Id == entry.Id)
@@ -33,7 +33,7 @@
                         </label>
                     }
                 </td>
-                <td class="text-nowrap">
+                <td>
                     <button class="btn btn-sm btn-primary" @onclick="SaveEditAsync">Save</button>
                     <button class="btn btn-sm btn-outline-secondary" @onclick="() => editModel = null">Cancel</button>
                 </td>
@@ -60,7 +60,7 @@
                         <div class="small" title="The bank took this out of the balance when it was scheduled, so it isn't subtracted again.">already out</div>
                     }
                 </td>
-                <td class="text-nowrap">
+                <td>
                     <button class="btn btn-sm btn-outline-secondary" @onclick="() => BeginEdit(entry)">Edit</button>
                     <button class="btn btn-sm btn-outline-secondary" @onclick="() => ToggleMatchAsync(entry.Id)">Match</button>
                     @if (dismissConfirmId == entry.Id)
@@ -121,7 +121,7 @@
 
 @code {
     [Parameter, EditorRequired] public Account Account { get; set; } = default!;
-    [Parameter, EditorRequired] public AccountForecast Forecast { get; set; } = default!;
+    [Parameter, EditorRequired] public IReadOnlyList<ScheduledRow> Rows { get; set; } = default!;
     [Parameter, EditorRequired] public List<Category> Categories { get; set; } = default!;
 
     // Raised after anything here changes the register or the forecast.

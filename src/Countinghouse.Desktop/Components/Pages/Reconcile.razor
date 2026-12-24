@@ -133,7 +133,7 @@ else
                         {
                             <tr>
                                 <td>@past.StatementStartDate.ToString("M/d/yyyy") – @past.StatementEndDate.ToString("M/d/yyyy")</td>
-                                <td class="text-end">@past.StatementEndingBalance.ToString("C2")</td>
+                                <td class="text-end @Ink.For(past.StatementEndingBalance)">@past.StatementEndingBalance.ToString("C2")</td>
                                 <td class="text-muted">@past.CompletedAt?.ToString("M/d/yyyy")</td>
                             </tr>
                         }
@@ -174,15 +174,15 @@ else
                     <div class="row text-center g-2">
                         <div class="col">
                             <div class="text-muted small">Starting balance</div>
-                            <div class="fs-5">@session.StatementStartingBalance.ToString("C2")</div>
+                            <div class="fs-5 @Ink.For(session.StatementStartingBalance)">@session.StatementStartingBalance.ToString("C2")</div>
                         </div>
                         <div class="col">
                             <div class="text-muted small">Cleared (@worksheet.ClearedCount of @worksheet.Rows.Count)</div>
-                            <div class="fs-5">@worksheet.ClearedBalance.ToString("C2")</div>
+                            <div class="fs-5 @Ink.For(worksheet.ClearedBalance)">@worksheet.ClearedBalance.ToString("C2")</div>
                         </div>
                         <div class="col">
                             <div class="text-muted small">Statement ending balance</div>
-                            <div class="fs-5">@session.StatementEndingBalance.ToString("C2")</div>
+                            <div class="fs-5 @Ink.For(session.StatementEndingBalance)">@session.StatementEndingBalance.ToString("C2")</div>
                         </div>
                         <div class="col">
                             <div class="text-muted small">Difference</div>
