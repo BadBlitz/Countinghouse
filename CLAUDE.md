@@ -198,6 +198,10 @@ moved. `ScheduledTransactionService` handles entry, matching by hand and the pro
   and a category the user or an import chose stays. The sync's update path then leaves payee and
   memo alone. It doesn't use `IsUserModified`, which would also freeze a pending row's amount.
 - An entry a week past its date is flagged and still counted, never dismissed automatically.
+- **A future date entered by hand on a synced account becomes a scheduled entry**, from the New
+  Transaction form or by editing a row's date. Rows that got into the register earlier are offered
+  for conversion. Manual accounts keep them: there's no feed to match, and the register is the
+  balance.
 - `SeriesId` is reserved for recurring entries, which would generate ordinary rows 14 days ahead.
 
 ## QIF import
@@ -293,8 +297,10 @@ indicator drift from the truth.
 - Scheduled payments the bank has already deducted get their own status, `ExplainedBySchedule`,
   only when they match the difference to the cent. It isn't `Balanced`: it rests on what the user
   logged, not on posted rows. When they explain only part, the check stays `Off` and says so.
+- Hand-entered rows dated after today are left out and reported (`FutureCount`). "Today" there is
+  the local date, not the server's UTC date used for the sync window.
 - Unsynced, balance-only and never-synced accounts return `NotApplicable` with a reason.
-- It sums every posted row regardless of date, while reconciliation stops at the statement end
+- It sums every other posted row regardless of date, while reconciliation stops at the statement end
   date, so the two can disagree about a row dated after `BalanceAsOf`, and both be right.
 
 ### Feed health

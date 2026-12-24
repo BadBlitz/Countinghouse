@@ -310,4 +310,78 @@ public class ScheduledTransactionServiceTests : IDisposable
 
         Assert.False((await _service.GetForecastAsync(account, Today))!.Rows.Single().Entry.BankDeducts);
     }
+
+    private async Task<int> SeedHandEntryAsync(
+        int accountId, DateOnly date, ClearedStatus status = ClearedStatus.Uncleared, Guid? batch = null)
+    {
+        await using var db = _db.CreateDbContext();
+        var row = new Transaction
+        {
+            AccountId = accountId, Amount = -200m, PostedDate = date, Payee = "Card payment", Memo = "January",
+            CheckNumber = "101", Source = TransactionSource.Manual, ClearedStatus = status, ImportBatchId = batch,
+        };
+        db.Transactions.Add(row);
+        await db.SaveChangesAsync();
+        return row.Id;
+    }
+
+    [Fact]
+    public async Task FutureHandEntriesBecomeScheduledEntries()
+    {
+        var category = await SeedCategoryAsync("Utilities");
+        var account = await SeedAccountAsync(1000m);
+        var future = await SeedHandEntryAsync(account, Today.AddDays(5));
+        await new TransactionService(_db).SetCategoryAsync(future, category);
+        var today = await SeedHandEntryAsync(account, Today);
+        Assert.Equal((1, -200m), await _service.GetFutureEntriesAsync(account, Today));
+
+        Assert.Equal(1, await _service.ConvertFutureEntriesAsync(account, bankDeducts: false, today: Today));
+
+        await using var db = _db.CreateDbContext();
+        Assert.Equal(today, db.Transactions.Single().Id);
+        var entry = db.ScheduledTransactions.Single();
+        Assert.Equal(-200m, entry.Amount);
+        Assert.Equal(Today.AddDays(5), entry.ExpectedDate);
+        Assert.Equal("Card payment", entry.Payee);
+        Assert.Equal("Check 101 January", entry.Memo);
+        Assert.Equal(category, entry.CategoryId);
+        Assert.False(entry.BankDeducts);
+        // The balance is the bank's; moving a row out of the register doesn't touch it.
+        Assert.Equal(1000m, db.Accounts.Single().CurrentBalance);
+    }
+
+    [Fact]
+    public async Task ConvertingLeavesReconciledImportedSyncedAndMatchedRowsAlone()
+    {
+        var account = await SeedAccountAsync(1000m);
+        var date = Today.AddDays(5);
+        await SeedHandEntryAsync(account, date, ClearedStatus.Reconciled);
+        await SeedHandEntryAsync(account, date, batch: Guid.NewGuid());
+        await SeedRowAsync(account, -200m, date);
+        await _service.MatchAsync(await SeedEntryAsync(account, -200m, date), await SeedHandEntryAsync(account, date));
+
+        Assert.Equal(0, await _service.ConvertFutureEntriesAsync(account, bankDeducts: false, today: Today));
+    }
+
+    [Fact]
+    public async Task ConvertingOneRowLeavesTheOthers()
+    {
+        var account = await SeedAccountAsync(1000m);
+        var one = await SeedHandEntryAsync(account, Today.AddDays(5));
+        var other = await SeedHandEntryAsync(account, Today.AddDays(6));
+
+        await _service.ConvertFutureEntriesAsync(account, false, onlyTransactionId: one, today: Today);
+
+        await using var db = _db.CreateDbContext();
+        Assert.Equal(other, db.Transactions.Single().Id);
+    }
+
+    [Fact]
+    public async Task ManualAccountKeepsItsFutureRows()
+    {
+        var account = await SeedAccountAsync(1000m, synced: false);
+        await SeedHandEntryAsync(account, Today.AddDays(5));
+
+        Assert.Equal(0, await _service.ConvertFutureEntriesAsync(account, bankDeducts: false, today: Today));
+    }
 }

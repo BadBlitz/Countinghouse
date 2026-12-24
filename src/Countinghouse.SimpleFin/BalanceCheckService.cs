@@ -31,7 +31,7 @@ public sealed record AccountBalanceCheck
     // counts that we can't account for, which is what a silently-dropped transaction looks like.
     public decimal Difference { get; init; }
 
-    // OpeningBalance + every posted row. Not Account.CurrentBalance — for a synced account that
+    // OpeningBalance + every posted row that isn't in the future. Not Account.CurrentBalance — for a synced account that
     // figure comes straight from the API and is exactly what this is being compared against.
     public decimal RegisterBalance { get; init; }
     public decimal SyncedBalance { get; init; }
@@ -39,6 +39,11 @@ public sealed record AccountBalanceCheck
     // Pending rows are excluded from RegisterBalance deliberately (see the service). Surfaced so
     // that a register whose visible running total disagrees with the figure here isn't a mystery.
     public int PendingCount { get; init; }
+
+    // Hand-entered rows dated after today, left out of RegisterBalance and reported so the total
+    // on screen and the figure here can be squared.
+    public int FutureCount { get; init; }
+    public decimal FutureTotal { get; init; }
 
     // Scheduled payments the bank holds back that the register doesn't show as posted yet.
     // Negative, like the amounts it sums. Zero when there are none.
@@ -72,7 +77,7 @@ public class BalanceCheckService(IDbContextFactory<CountinghouseContext> factory
             .Where(a => !a.IsClosed)
             .OrderBy(a => a.Name)
             .ToListAsync(cancellationToken);
-        return await CheckAsync(db, accounts, Today, cancellationToken);
+        return await CheckAsync(db, accounts, Today, LocalToday, cancellationToken);
     }
 
     public async Task<AccountBalanceCheck?> CheckAccountAsync(
@@ -83,9 +88,13 @@ public class BalanceCheckService(IDbContextFactory<CountinghouseContext> factory
             .FirstOrDefaultAsync(a => a.Id == accountId, cancellationToken);
         if (account is null)
             return null;
-        var results = await CheckAsync(db, [account], Today, cancellationToken);
+        var results = await CheckAsync(db, [account], Today, LocalToday, cancellationToken);
         return results[0];
     }
+
+    // "Future" is the user's own calendar. The server's UTC date is a day ahead every evening west
+    // of Greenwich, which would count tomorrow's rows a few hours early.
+    private static DateOnly LocalToday => DateOnly.FromDateTime(DateTime.Today);
 
     private static DateOnly Today => SyncCutoffCalculator.ServerToday(DateTimeOffset.UtcNow);
 
@@ -110,15 +119,26 @@ public class BalanceCheckService(IDbContextFactory<CountinghouseContext> factory
         CountinghouseContext db,
         List<Account> accounts,
         DateOnly today,
+        DateOnly? localToday = null,
         CancellationToken cancellationToken = default)
     {
         var checkable = accounts.Where(a => NotApplicableReason(a) is null).Select(a => a.Id).ToList();
+
+        // Rows entered by hand for a date that hasn't come. The bank can't have counted them, so
+        // neither does the check, and they say nothing about how far the history reaches.
+        var future = await db.Transactions.AsNoTracking()
+            .Where(ScheduledTransactionService.IsFutureHandEntry(localToday ?? today))
+            .Where(t => checkable.Contains(t.AccountId) && !t.Pending)
+            .Select(t => new { t.Id, t.AccountId, t.Amount })
+            .ToListAsync(cancellationToken);
+        var futureIds = future.Select(t => t.Id).ToList();
+        var futureByAccount = future.ToLookup(t => t.AccountId, t => t.Amount);
 
         // Summed in memory, as everywhere else that touches money: SQLite stores decimal as TEXT
         // and can't aggregate it server-side. Pending is a bool, so that filter does run in SQL
         // and keeps the payload to the rows that actually count.
         var postedAmounts = await db.Transactions.AsNoTracking()
-            .Where(t => checkable.Contains(t.AccountId) && !t.Pending)
+            .Where(t => checkable.Contains(t.AccountId) && !t.Pending && !futureIds.Contains(t.Id))
             .Select(t => new { t.AccountId, t.Amount })
             .ToListAsync(cancellationToken);
 
@@ -129,7 +149,7 @@ public class BalanceCheckService(IDbContextFactory<CountinghouseContext> factory
             .ToListAsync(cancellationToken);
 
         var lastKnownDates = await db.Transactions.AsNoTracking()
-            .Where(t => checkable.Contains(t.AccountId))
+            .Where(t => checkable.Contains(t.AccountId) && !futureIds.Contains(t.Id))
             .GroupBy(t => t.AccountId)
             .Select(g => new { AccountId = g.Key, Last = g.Max(t => t.PostedDate) })
             .ToListAsync(cancellationToken);
@@ -191,6 +211,8 @@ public class BalanceCheckService(IDbContextFactory<CountinghouseContext> factory
                 Difference = difference,
                 RegisterBalance = registerBalance,
                 SyncedBalance = account.CurrentBalance,
+                FutureCount = futureByAccount[account.Id].Count(),
+                FutureTotal = futureByAccount[account.Id].Sum(),
                 PendingCount = pendingByAccount.GetValueOrDefault(account.Id),
                 Note = status switch
                 {

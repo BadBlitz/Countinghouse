@@ -25,6 +25,22 @@ else
         }
     </div>
 
+    @if (futureEntries.Count > 0)
+    {
+        <div class="alert alert-warning py-2 px-3 mt-2 mb-0 small">
+            <strong>@futureEntries.Count @(futureEntries.Count == 1 ? "transaction is" : "transactions are") dated in the future</strong>,
+            @futureEntries.Total.ToString("C2") in all, but entered as if already posted. When the real payment
+            arrives it will be added a second time. Moved to scheduled, it will be matched instead.
+            <div class="d-flex gap-3 align-items-center flex-wrap mt-1">
+                <button class="btn btn-sm btn-primary" @onclick="ConvertFutureEntriesAsync">Move to scheduled</button>
+                <div class="form-check mb-0">
+                    <input type="checkbox" class="form-check-input" id="convert-deducts" @bind="convertBankDeducts" />
+                    <label class="form-check-label" for="convert-deducts">The bank has already taken these out of the balance</label>
+                </div>
+            </div>
+        </div>
+    }
+
     @if (balanceCheck is { Applies: true })
     {
         @if (balanceCheck.Status == BalanceCheckStatus.Balanced)
@@ -71,6 +87,13 @@ else
                 }
             </div>
         }
+    }
+
+    @if (balanceCheck is { Applies: true, FutureCount: > 0 })
+    {
+        <div class="small text-muted mt-1">
+            The check leaves out @balanceCheck.FutureCount transaction(s) dated in the future, @balanceCheck.FutureTotal.ToString("C2") in all.
+        </div>
     }
 
     @* The feed's own health is a separate question from whether the register adds up: a frozen
@@ -143,6 +166,11 @@ else
         </div>
     }
 
+    @if (notice is not null)
+    {
+        <div class="alert alert-success py-1 mt-2">@notice</div>
+    }
+
     <h5 class="mt-3">New Transaction</h5>
     <div class="row g-2 align-items-end mb-3">
         <div class="col-auto">
@@ -176,8 +204,19 @@ else
             <input type="number" step="0.01" class="form-control form-control-sm" @bind="newTxn.Amount" />
         </div>
         <div class="col-auto">
-            <button class="btn btn-sm btn-primary" @onclick="AddTransactionAsync">Add</button>
+            <button class="btn btn-sm btn-primary" @onclick="AddTransactionAsync">@(NewIsFuture ? "Schedule" : "Add")</button>
         </div>
+        @if (NewIsFuture)
+        {
+            <div class="col-12 small">
+                That date is in the future, so this will be saved as a scheduled payment and matched to the real
+                transaction when it arrives.
+                <div class="form-check mb-0">
+                    <input type="checkbox" class="form-check-input" id="new-deducts" @bind="newBankDeducts" />
+                    <label class="form-check-label" for="new-deducts">The bank takes this out of the balance as soon as it's scheduled</label>
+                </div>
+            </div>
+        }
     </div>
     @if (error is not null)
     {
@@ -297,12 +336,26 @@ else
     private decimal updateBalanceAmount;
     private DateOnly updateBalanceDate = DateOnly.FromDateTime(DateTime.Today);
     private string? error;
+    private string? notice;
+    private (int Count, decimal Total) futureEntries;
+    private bool convertBankDeducts;
+    private bool newBankDeducts;
+
+    private bool NewIsFuture => IsFutureHere(newTxn.PostedDate);
+
+    private bool IsFutureHere(DateOnly date) =>
+        account is not null
+        && ScheduledTransactionService.SchedulesFutureEntries(account)
+        && date > DateOnly.FromDateTime(DateTime.Today);
 
     protected override async Task OnParametersSetAsync()
     {
         categories = await CategoryService.GetCategoriesAsync();
+        notice = null;
+        convertBankDeducts = false;
         ResetNewTransaction();
         await RefreshAsync();
+        newBankDeducts = account?.FeedDeductsScheduled ?? false;
     }
 
     private async Task RefreshAsync()
@@ -317,6 +370,9 @@ else
         feedHealth = await FeedHealthService.CheckAccountAsync(Id);
         forecast = await ScheduledTransactionService.GetForecastAsync(Id);
         matchedIds = await ScheduledTransactionService.GetMatchedTransactionIdsAsync(Id);
+        futureEntries = ScheduledTransactionService.SchedulesFutureEntries(account)
+            ? await ScheduledTransactionService.GetFutureEntriesAsync(Id)
+            : default;
         updateBalanceAmount = account.CurrentBalance;
         editModel = null;
         deleteConfirmId = null;
@@ -330,17 +386,38 @@ else
             Source = TransactionSource.Manual,
         };
 
+    private async Task ConvertFutureEntriesAsync()
+    {
+        var moved = await ScheduledTransactionService.ConvertFutureEntriesAsync(Id, convertBankDeducts);
+        notice = $"Moved {moved} to scheduled payments.";
+        convertBankDeducts = false;
+        await RefreshAsync();
+    }
+
     private async Task AddTransactionAsync()
     {
         error = null;
+        notice = null;
         if (string.IsNullOrWhiteSpace(newTxn.Payee))
         {
             error = "Payee is required.";
             return;
         }
         newTxn.Payee = newTxn.Payee.Trim();
-        await TransactionService.AddTransactionAsync(newTxn);
+        if (NewIsFuture)
+        {
+            error = await ScheduledTransactionService.AddAsync(
+                ScheduledTransactionService.FromTransaction(newTxn, newBankDeducts));
+            if (error is not null)
+                return;
+            notice = "Saved as a scheduled payment.";
+        }
+        else
+        {
+            await TransactionService.AddTransactionAsync(newTxn);
+        }
         ResetNewTransaction();
+        newBankDeducts = account!.FeedDeductsScheduled;
         await RefreshAsync();
     }
 
@@ -372,7 +449,15 @@ else
             return;
         }
         editModel.Payee = editModel.Payee.Trim();
+        notice = null;
         await TransactionService.UpdateTransactionAsync(editModel);
+        // Only a hand-entered row moves; the service leaves the feed's and imported rows alone.
+        if (IsFutureHere(editModel.PostedDate)
+            && await ScheduledTransactionService.ConvertFutureEntriesAsync(
+                Id, bankDeducts: false, onlyTransactionId: editModel.Id) > 0)
+        {
+            notice = "That date is in the future, so it's now a scheduled payment.";
+        }
         await RefreshAsync();
     }
 

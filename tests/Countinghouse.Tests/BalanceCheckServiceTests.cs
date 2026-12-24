@@ -388,4 +388,55 @@ public class BalanceCheckServiceTests : IDisposable
         Assert.Equal(BalanceCheckStatus.Off, check.Status);
         Assert.Contains("unexplained", check.Note);
     }
+
+    private async Task AddHandEntryAsync(int accountId, decimal amount, DateOnly date, Guid? batch = null)
+    {
+        await using var db = _db.CreateDbContext();
+        db.Transactions.Add(new Transaction
+        {
+            AccountId = accountId, Amount = amount, PostedDate = date, Payee = "by hand",
+            Source = TransactionSource.Manual, ImportBatchId = batch,
+        });
+        await db.SaveChangesAsync();
+    }
+
+    [Theory]
+    [InlineData(1, BalanceCheckStatus.Balanced, 1)]  // tomorrow: the bank can't have counted it
+    [InlineData(0, BalanceCheckStatus.Off, 0)]       // today: it counts
+    public async Task HandEntryDatedInTheFutureIsLeftOut(int daysAhead, BalanceCheckStatus expected, int leftOut)
+    {
+        var account = await SeedSyncedAccountAsync(openingBalance: 100m, syncedBalance: 100m);
+        await AddHandEntryAsync(account.Id, -60m, Today.AddDays(daysAhead));
+
+        var check = await CheckAsync(account.Id);
+
+        Assert.Equal(expected, check.Status);
+        Assert.Equal(leftOut, check.FutureCount);
+        Assert.Equal(leftOut * -60m, check.FutureTotal);
+    }
+
+    // In the evening the server's date is already tomorrow; the user's isn't.
+    [Fact]
+    public async Task FutureIsJudgedByTheUsersOwnDate()
+    {
+        var account = await SeedSyncedAccountAsync(openingBalance: 100m, syncedBalance: 100m);
+        await AddHandEntryAsync(account.Id, -60m, Today);
+
+        await using var db = _db.CreateDbContext();
+        var results = await BalanceCheckService.CheckAsync(
+            db, await db.Accounts.ToListAsync(), Today, localToday: Today.AddDays(-1));
+
+        Assert.Equal(BalanceCheckStatus.Balanced, results[0].Status);
+    }
+
+    // A future row is no evidence that the history up to today is there.
+    [Fact]
+    public async Task FutureHandEntryDoesNotHideAGap()
+    {
+        var account = await SeedSyncedAccountAsync(openingBalance: 100m, syncedBalance: 75m);
+        await AddRowAsync(account.Id, 10m, new DateOnly(2026, 5, 1));
+        await AddHandEntryAsync(account.Id, -60m, Today.AddDays(5));
+
+        Assert.Contains("QIF", (await CheckAsync(account.Id)).Note);
+    }
 }
