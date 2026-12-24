@@ -45,6 +45,10 @@
                 <td>@entry.ExpectedDate.ToString("M/d/yyyy")</td>
                 <td colspan="2">
                     @entry.Payee
+                    @if (entry.SeriesId is not null)
+                    {
+                        <a href="recurring" class="guess-marker" title="From a recurring payment. Changes here apply to this one only; open Recurring payments to change the rest.">repeats</a>
+                    }
                     @if (row.Overdue)
                     {
                         <span class="badge text-bg-warning ms-1" title="It's more than a week past its date and nothing has matched it.">Not seen yet</span>
@@ -69,7 +73,8 @@
                     }
                     else
                     {
-                        <button class="btn btn-sm btn-outline-danger" @onclick="() => dismissConfirmId = entry.Id">Dismiss</button>
+                        <button class="btn btn-sm btn-outline-danger" title="@(entry.SeriesId is null ? null : "Skips this one. The recurring payment carries on.")"
+                                @onclick="() => dismissConfirmId = entry.Id">Dismiss</button>
                     }
                 </td>
             </tr>

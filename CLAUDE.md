@@ -208,7 +208,26 @@ moved. `ScheduledTransactionService` handles entry, matching by hand and the pro
   Transaction form or by editing a row's date. Rows that got into the register earlier are offered
   for conversion. Manual accounts keep them: there's no feed to match, and the register is the
   balance.
-- `SeriesId` is reserved for recurring entries, which would generate ordinary rows 14 days ahead.
+
+### Recurring payments
+
+`ScheduledSeries` (`/recurring`) is a template and never counts toward anything itself.
+`ScheduledSeriesGenerator` turns each occurrence into an ordinary `ScheduledTransaction` 14 days
+ahead, at startup, at the start of a sync (before new rows are matched) and after an edit.
+
+- An occurrence is identified by `(SeriesId, SeriesDueDate)`, which is unique and never changes;
+  `ExpectedDate` is the user's to move. So a matched, moved or dismissed one isn't generated again.
+- Due dates are counted from `StartDate`, not from the previous one, or a payment on the 31st would
+  drift to the 28th after February.
+- The next amount is the last matched amount, set only by `FollowAmountAsync`. Open entries the
+  user gave their own amount keep it.
+- When the amount differs, a possible match is still offered if the payee normalizes to the one the
+  bank used for the series' last matched payment. It's never matched automatically.
+- Editing details carries only the changed fields to open entries. Changing the next date or the
+  interval replaces the open entries. Matched ones are never touched.
+- Ending a series removes entries not yet due; overdue ones stay, because they may still be owed.
+- `BankDeducts` defaults to off here. The app creates the entry 14 days ahead whatever the bank has
+  done, so its `CreatedAt` says nothing about when the bank deducted.
 
 ## QIF import
 

@@ -8,6 +8,7 @@ public class CountinghouseContext(DbContextOptions<CountinghouseContext> options
     public DbSet<Account> Accounts => Set<Account>();
     public DbSet<Transaction> Transactions => Set<Transaction>();
     public DbSet<ScheduledTransaction> ScheduledTransactions => Set<ScheduledTransaction>();
+    public DbSet<ScheduledSeries> ScheduledSeries => Set<ScheduledSeries>();
     public DbSet<Category> Categories => Set<Category>();
     public DbSet<SimpleFinConnection> SimpleFinConnections => Set<SimpleFinConnection>();
     public DbSet<ReconciliationSession> ReconciliationSessions => Set<ReconciliationSession>();
@@ -53,6 +54,12 @@ public class CountinghouseContext(DbContextOptions<CountinghouseContext> options
             entry.Property(s => s.Payee).IsRequired();
             // One entry per real transaction; SQLite treats NULLs as distinct.
             entry.HasIndex(s => s.MatchedTransactionId).IsUnique();
+            // One entry per occurrence, whatever runs the generator and however often.
+            entry.HasIndex(s => new { s.SeriesId, s.SeriesDueDate }).IsUnique();
+            entry.HasOne(s => s.Series)
+                .WithMany()
+                .HasForeignKey(s => s.SeriesId)
+                .OnDelete(DeleteBehavior.SetNull);
             entry.HasOne(s => s.Account)
                 .WithMany()
                 .HasForeignKey(s => s.AccountId)
@@ -65,6 +72,19 @@ public class CountinghouseContext(DbContextOptions<CountinghouseContext> options
             entry.HasOne(s => s.MatchedTransaction)
                 .WithMany()
                 .HasForeignKey(s => s.MatchedTransactionId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<ScheduledSeries>(series =>
+        {
+            series.Property(s => s.Payee).IsRequired();
+            series.HasOne(s => s.Account)
+                .WithMany()
+                .HasForeignKey(s => s.AccountId)
+                .OnDelete(DeleteBehavior.Cascade);
+            series.HasOne(s => s.Category)
+                .WithMany()
+                .HasForeignKey(s => s.CategoryId)
                 .OnDelete(DeleteBehavior.SetNull);
         });
 

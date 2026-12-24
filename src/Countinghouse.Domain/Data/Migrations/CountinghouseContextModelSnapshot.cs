@@ -246,6 +246,61 @@ namespace Countinghouse.Domain.Data.Migrations
                     b.ToTable("ReconciliationSessions");
                 });
 
+            modelBuilder.Entity("Countinghouse.Domain.Entities.ScheduledSeries", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("AccountId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("BankDeducts")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("CategoryId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateOnly?>("EndDate")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("EndedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Memo")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("NextOccurrence")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Payee")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RepeatEvery")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("RepeatUnit")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateOnly>("StartDate")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccountId");
+
+                    b.HasIndex("CategoryId");
+
+                    b.ToTable("ScheduledSeries");
+                });
+
             modelBuilder.Entity("Countinghouse.Domain.Entities.ScheduledTransaction", b =>
                 {
                     b.Property<int>("Id")
@@ -292,6 +347,9 @@ namespace Countinghouse.Domain.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<DateOnly?>("SeriesDueDate")
+                        .HasColumnType("TEXT");
+
                     b.Property<int?>("SeriesId")
                         .HasColumnType("INTEGER");
 
@@ -302,6 +360,9 @@ namespace Countinghouse.Domain.Data.Migrations
                     b.HasIndex("CategoryId");
 
                     b.HasIndex("MatchedTransactionId")
+                        .IsUnique();
+
+                    b.HasIndex("SeriesId", "SeriesDueDate")
                         .IsUnique();
 
                     b.ToTable("ScheduledTransactions");
@@ -460,6 +521,24 @@ namespace Countinghouse.Domain.Data.Migrations
                     b.Navigation("Account");
                 });
 
+            modelBuilder.Entity("Countinghouse.Domain.Entities.ScheduledSeries", b =>
+                {
+                    b.HasOne("Countinghouse.Domain.Entities.Account", "Account")
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Countinghouse.Domain.Entities.Category", "Category")
+                        .WithMany()
+                        .HasForeignKey("CategoryId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Account");
+
+                    b.Navigation("Category");
+                });
+
             modelBuilder.Entity("Countinghouse.Domain.Entities.ScheduledTransaction", b =>
                 {
                     b.HasOne("Countinghouse.Domain.Entities.Account", "Account")
@@ -478,11 +557,18 @@ namespace Countinghouse.Domain.Data.Migrations
                         .HasForeignKey("MatchedTransactionId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("Countinghouse.Domain.Entities.ScheduledSeries", "Series")
+                        .WithMany()
+                        .HasForeignKey("SeriesId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Account");
 
                     b.Navigation("Category");
 
                     b.Navigation("MatchedTransaction");
+
+                    b.Navigation("Series");
                 });
 
             modelBuilder.Entity("Countinghouse.Domain.Entities.Transaction", b =>

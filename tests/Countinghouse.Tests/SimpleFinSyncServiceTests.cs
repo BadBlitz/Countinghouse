@@ -925,4 +925,32 @@ public class SimpleFinSyncServiceTests : IDisposable
         Assert.Equal("Electric bill", check.Transactions.Single().Payee);
         Assert.NotNull(check.ScheduledTransactions.Single().MatchedTransactionId);
     }
+
+    // The app can stay open past the day a payment is due, so the sync schedules it first.
+    [Fact]
+    public async Task RecurringPaymentIsScheduledMatchedAndFollowsTheAmountItPostsAt()
+    {
+        var (connectionId, accountId) = await SeedAsync();
+        var due = DateOnly.FromDateTime(DateTime.Today);
+        await using (var db = _db.CreateDbContext())
+        {
+            db.ScheduledSeries.Add(new ScheduledSeries
+            {
+                AccountId = accountId, Amount = -80m, Payee = "Home loan", StartDate = due,
+                RepeatEvery = 1, RepeatUnit = RepeatUnit.Weeks,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await ServiceFor(Response("remote-1", 500m,
+            Txn("TXN-1", due.Year, due.Month, due.Day, -80m, pending: true))).SyncConnectionAsync(connectionId);
+        Assert.Equal(1, result.Accounts[0].ScheduledMatched);
+
+        await ServiceFor(Response("remote-1", 500m,
+            Txn("TXN-1", due.Year, due.Month, due.Day, -84m))).SyncConnectionAsync(connectionId);
+
+        await using var check = _db.CreateDbContext();
+        Assert.Equal(-84m, check.ScheduledSeries.Single().Amount);
+        Assert.All(check.ScheduledTransactions.Where(s => s.SeriesDueDate > due), s => Assert.Equal(-84m, s.Amount));
+    }
 }
