@@ -814,4 +814,91 @@ public class SimpleFinSyncServiceTests : IDisposable
             db.Transactions.Where(t => t.AccountId == cardId).ToList(),
             t => Assert.Equal(CategorySource.History, t.CategorySource));
     }
+
+    private async Task<int> ScheduleAsync(
+        int accountId, decimal amount, DateOnly date, int? categoryId = null, string? memo = null)
+    {
+        await using var db = _db.CreateDbContext();
+        var entry = new ScheduledTransaction
+        {
+            AccountId = accountId, Amount = amount, ExpectedDate = date, Payee = "Electric bill",
+            CategoryId = categoryId, Memo = memo, CreatedAt = new DateTime(2026, 8, 1),
+        };
+        db.ScheduledTransactions.Add(entry);
+        await db.SaveChangesAsync();
+        return entry.Id;
+    }
+
+    [Fact]
+    public async Task ScheduledEntryIsMatchedAndSurvivesTheNextSync()
+    {
+        var (connectionId, accountId) = await SeedAsync();
+        int utilities;
+        await using (var db = _db.CreateDbContext())
+        {
+            var mine = new Category { Name = "Utilities", CategoryType = CategoryType.Expense };
+            var ruled = new Category { Name = "Ruled", CategoryType = CategoryType.Expense };
+            db.Categories.AddRange(mine, ruled);
+            db.CategoryRules.Add(new CategoryRule
+            {
+                Pattern = "SAMPLE", MatchType = CategoryRuleMatch.Contains, Category = ruled, IsEnabled = true,
+            });
+            await db.SaveChangesAsync();
+            utilities = mine.Id;
+        }
+        await ScheduleAsync(accountId, -80m, new DateOnly(2026, 8, 10), utilities, "August");
+
+        var first = await ServiceFor(Response("remote-1", 500m, Txn("TXN-1", 2026, 8, 10, -80m, pending: true)))
+            .SyncConnectionAsync(connectionId);
+        Assert.Equal(1, first.Accounts[0].ScheduledMatched);
+        Assert.Equal(0, first.Accounts[0].AutoCategorized);
+
+        // The amount is still the bank's to change; the payee and memo are the user's.
+        await ServiceFor(Response("remote-1", 500m, Txn("TXN-1", 2026, 8, 10, -81m)))
+            .SyncConnectionAsync(connectionId);
+
+        await using var check = _db.CreateDbContext();
+        var row = check.Transactions.Single();
+        Assert.Equal("Electric bill", row.Payee);
+        Assert.Equal("August", row.Memo);
+        Assert.Equal(utilities, row.CategoryId);
+        Assert.Equal(CategorySource.User, row.CategorySource);
+        Assert.Equal(-81m, row.Amount);
+        Assert.False(row.Pending);
+        Assert.Equal(row.Id, check.ScheduledTransactions.Single().MatchedTransactionId);
+    }
+
+    [Theory]
+    [InlineData(-80, 11)]  // a day late
+    [InlineData(-81, 10)]  // a different amount
+    public async Task ScheduledEntryIsNotMatchedUnlessAmountAndDateAreExact(int amount, int day)
+    {
+        var (connectionId, accountId) = await SeedAsync();
+        await ScheduleAsync(accountId, -80m, new DateOnly(2026, 8, 10));
+
+        var result = await ServiceFor(Response("remote-1", 500m, Txn("TXN-1", 2026, 8, day, amount)))
+            .SyncConnectionAsync(connectionId);
+
+        Assert.Equal(0, result.Accounts[0].ScheduledMatched);
+        await using var db = _db.CreateDbContext();
+        Assert.Equal("SAMPLE TXN-1", db.Transactions.Single().Payee);
+        Assert.True(db.ScheduledTransactions.Single().IsOpen);
+    }
+
+    [Theory]
+    [InlineData(2, 1)]
+    [InlineData(1, 2)]
+    public async Task AmbiguousScheduledMatchIsLeftToTheUser(int entries, int rows)
+    {
+        var (connectionId, accountId) = await SeedAsync();
+        for (var i = 0; i < entries; i++)
+            await ScheduleAsync(accountId, -80m, new DateOnly(2026, 8, 10));
+        var transactions = Enumerable.Range(1, rows).Select(i => Txn($"TXN-{i}", 2026, 8, 10, -80m)).ToArray();
+
+        var result = await ServiceFor(Response("remote-1", 500m, transactions)).SyncConnectionAsync(connectionId);
+
+        Assert.Equal(0, result.Accounts[0].ScheduledMatched);
+        await using var db = _db.CreateDbContext();
+        Assert.All(db.ScheduledTransactions, s => Assert.True(s.IsOpen));
+    }
 }

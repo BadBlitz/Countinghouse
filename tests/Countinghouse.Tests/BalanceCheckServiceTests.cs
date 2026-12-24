@@ -329,4 +329,63 @@ public class BalanceCheckServiceTests : IDisposable
         Assert.Equal(BalanceCheckStatus.Off, check.Status);
         Assert.Equal(0.01m, check.Difference);
     }
+
+    private async Task ScheduleAsync(
+        int accountId, decimal amount, bool bankDeducts = true, bool afterReading = false, bool pendingMatch = false)
+    {
+        await using var db = _db.CreateDbContext();
+        var entry = new ScheduledTransaction
+        {
+            AccountId = accountId, Amount = amount, Payee = "Electric bill", BankDeducts = bankDeducts,
+            ExpectedDate = Today.AddDays(2), CreatedAt = new DateTime(2026, 8, afterReading ? 27 : 25),
+        };
+        if (pendingMatch)
+        {
+            entry.MatchedTransaction = new Transaction
+            {
+                AccountId = accountId, Amount = amount, Payee = "row", PostedDate = Today, Pending = true,
+            };
+        }
+        db.ScheduledTransactions.Add(entry);
+        await db.SaveChangesAsync();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ScheduledPaymentsTheBankDeductedExplainTheDifference(bool afterReading, bool pendingMatch)
+    {
+        var account = await SeedSyncedAccountAsync(openingBalance: 100m, syncedBalance: 40m);
+        await ScheduleAsync(account.Id, -60m, afterReading: afterReading, pendingMatch: pendingMatch);
+
+        var check = await CheckAsync(account.Id);
+
+        Assert.Equal(BalanceCheckStatus.ExplainedBySchedule, check.Status);
+        Assert.Equal(-60m, check.Difference);
+        Assert.Equal(-60m, check.ScheduledDeductions);
+        Assert.NotNull(check.Note);
+    }
+
+    [Fact]
+    public async Task ScheduledPaymentTheBankDoesNotKnowAboutExplainsNothing()
+    {
+        var account = await SeedSyncedAccountAsync(openingBalance: 100m, syncedBalance: 40m);
+        await ScheduleAsync(account.Id, -60m, bankDeducts: false);
+
+        Assert.Equal(BalanceCheckStatus.Off, (await CheckAsync(account.Id)).Status);
+    }
+
+    [Fact]
+    public async Task ScheduledPaymentThatExplainsOnlyPartLeavesTheCheckOff()
+    {
+        var account = await SeedSyncedAccountAsync(openingBalance: 100m, syncedBalance: 30m);
+        await AddRowAsync(account.Id, 0m, new DateOnly(2026, 8, 20));
+        await ScheduleAsync(account.Id, -60m);
+
+        var check = await CheckAsync(account.Id);
+
+        Assert.Equal(BalanceCheckStatus.Off, check.Status);
+        Assert.Contains("unexplained", check.Note);
+    }
 }

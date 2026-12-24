@@ -7,6 +7,7 @@ public class CountinghouseContext(DbContextOptions<CountinghouseContext> options
 {
     public DbSet<Account> Accounts => Set<Account>();
     public DbSet<Transaction> Transactions => Set<Transaction>();
+    public DbSet<ScheduledTransaction> ScheduledTransactions => Set<ScheduledTransaction>();
     public DbSet<Category> Categories => Set<Category>();
     public DbSet<SimpleFinConnection> SimpleFinConnections => Set<SimpleFinConnection>();
     public DbSet<ReconciliationSession> ReconciliationSessions => Set<ReconciliationSession>();
@@ -44,6 +45,26 @@ public class CountinghouseContext(DbContextOptions<CountinghouseContext> options
             txn.HasOne(t => t.ReconciliationSession)
                 .WithMany(s => s.Transactions)
                 .HasForeignKey(t => t.ReconciliationSessionId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<ScheduledTransaction>(entry =>
+        {
+            entry.Property(s => s.Payee).IsRequired();
+            // One entry per real transaction; SQLite treats NULLs as distinct.
+            entry.HasIndex(s => s.MatchedTransactionId).IsUnique();
+            entry.HasOne(s => s.Account)
+                .WithMany()
+                .HasForeignKey(s => s.AccountId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entry.HasOne(s => s.Category)
+                .WithMany()
+                .HasForeignKey(s => s.CategoryId)
+                .OnDelete(DeleteBehavior.SetNull);
+            // SetNull reopens the entry when its transaction is deleted, whatever deleted it.
+            entry.HasOne(s => s.MatchedTransaction)
+                .WithMany()
+                .HasForeignKey(s => s.MatchedTransactionId)
                 .OnDelete(DeleteBehavior.SetNull);
         });
 

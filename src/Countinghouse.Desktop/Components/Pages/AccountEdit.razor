@@ -40,6 +40,23 @@ else
             <label class="form-label">Opening Balance Date</label>
             <input type="date" class="form-control" @bind="account.OpeningBalanceDate" />
         </div>
+        <div class="mb-3">
+            <label class="form-label" for="minimumBalance">Minimum balance</label>
+            <input type="number" step="0.01" class="form-control" id="minimumBalance" @bind="account.MinimumBalance" />
+            <div class="form-text">
+                Warns you when scheduled payments would take the balance below this. Left empty, checking and
+                savings warn below zero and other accounts don't warn.
+            </div>
+        </div>
+        @if (account.IsSynced)
+        {
+            <div class="form-check mb-3">
+                <input type="checkbox" class="form-check-input" id="feedDeducts" @bind="feedDeducts" />
+                <label class="form-check-label" for="feedDeducts">
+                    The bank takes bill-pay payments out of the balance as soon as they're scheduled
+                </label>
+            </div>
+        }
         @if (!IsNew)
         {
             <div class="form-check mb-3">
@@ -63,6 +80,7 @@ else
 
     private Account? account;
     private string? error;
+    private bool feedDeducts;
 
     private bool IsNew => Id is null;
 
@@ -77,6 +95,8 @@ else
             account = await AccountService.GetAccountAsync(Id!.Value);
             if (account is null)
                 error = "Account not found.";
+            else
+                feedDeducts = account.FeedDeductsScheduled;
         }
     }
 
@@ -91,6 +111,12 @@ else
         }
 
         account.Name = account.Name.Trim();
+        // Stored only when it differs, so an account that agrees with its type keeps following it.
+        if (account.IsSynced)
+        {
+            account.FeedDeductsScheduledOverride =
+                feedDeducts == account.FeedDeductsScheduledByDefault ? null : feedDeducts;
+        }
         if (IsNew)
         {
             var created = await AccountService.CreateAccountAsync(account);

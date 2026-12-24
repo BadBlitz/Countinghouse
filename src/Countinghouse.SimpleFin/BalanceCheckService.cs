@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Countinghouse.Domain.Data;
 using Countinghouse.Domain.Entities;
+using Countinghouse.Domain.Services;
 
 namespace Countinghouse.SimpleFin;
 
@@ -11,6 +12,10 @@ public enum BalanceCheckStatus
 
     // It doesn't. Difference says by how much, and Note names the likeliest reason.
     Off,
+
+    // It doesn't, by exactly the scheduled payments the bank has already taken out of the balance
+    // it publishes. Apart from Balanced because it rests on what the user logged, not on posted rows.
+    ExplainedBySchedule,
 
     // The question doesn't apply to this account. Note says why.
     NotApplicable,
@@ -34,6 +39,10 @@ public sealed record AccountBalanceCheck
     // Pending rows are excluded from RegisterBalance deliberately (see the service). Surfaced so
     // that a register whose visible running total disagrees with the figure here isn't a mystery.
     public int PendingCount { get; init; }
+
+    // Scheduled payments the bank holds back that the register doesn't show as posted yet.
+    // Negative, like the amounts it sums. Zero when there are none.
+    public decimal ScheduledDeductions { get; init; }
 
     // Why the check doesn't apply, or the likeliest reason it's off. Null when there's nothing
     // useful to add — an unexplained difference is the case that deserves a look.
@@ -125,6 +134,17 @@ public class BalanceCheckService(IDbContextFactory<CountinghouseContext> factory
             .Select(g => new { AccountId = g.Key, Last = g.Max(t => t.PostedDate) })
             .ToListAsync(cancellationToken);
 
+        // Open entries, and matched ones whose transaction is still pending: neither is in the
+        // posted sum, and the bank has deducted both. A pending row the bank later republished
+        // under a new id never posts, so a matched entry stops counting once it's long past.
+        var staleBefore = today.AddDays(-2 * ScheduledTransactionService.OverdueAfterDays);
+        var deductions = (await db.ScheduledTransactions.AsNoTracking()
+                .Where(s => checkable.Contains(s.AccountId) && s.BankDeducts && s.DismissedAt == null
+                            && (s.MatchedTransactionId == null
+                                || (s.MatchedTransaction!.Pending && s.ExpectedDate >= staleBefore)))
+                .ToListAsync(cancellationToken))
+            .ToLookup(s => s.AccountId);
+
         var postedByAccount = postedAmounts
             .GroupBy(t => t.AccountId)
             .ToDictionary(g => g.Key, g => g.Sum(t => t.Amount));
@@ -152,16 +172,39 @@ public class BalanceCheckService(IDbContextFactory<CountinghouseContext> factory
                 ? (DateOnly?)known
                 : null;
 
+            // An entry logged since the bank's last reading may or may not be in it (it could have
+            // been scheduled days before it was logged), so either total counts as an explanation.
+            var allScheduled = deductions[account.Id].Sum(s => s.Amount);
+            var inFeed = deductions[account.Id].Where(s => s.IsInFeedBalance(account)).Sum(s => s.Amount);
+            var scheduled = difference == allScheduled ? allScheduled : inFeed;
+
+            var status = difference == 0m ? BalanceCheckStatus.Balanced
+                : difference == scheduled ? BalanceCheckStatus.ExplainedBySchedule
+                : BalanceCheckStatus.Off;
+
             return new AccountBalanceCheck
             {
                 AccountId = account.Id,
                 AccountName = account.Name,
-                Status = difference == 0m ? BalanceCheckStatus.Balanced : BalanceCheckStatus.Off,
+                Status = status,
+                ScheduledDeductions = scheduled,
                 Difference = difference,
                 RegisterBalance = registerBalance,
                 SyncedBalance = account.CurrentBalance,
                 PendingCount = pendingByAccount.GetValueOrDefault(account.Id),
-                Note = difference == 0m ? null : ExplainDifference(account, lastKnown, today, difference),
+                Note = status switch
+                {
+                    BalanceCheckStatus.Balanced => null,
+                    BalanceCheckStatus.ExplainedBySchedule =>
+                        $"The bank has already taken out {Math.Abs(scheduled):C2} of scheduled payments "
+                        + "that haven't posted. Counting those, the register balances.",
+                    _ when scheduled != 0m =>
+                        $"Scheduled payments account for {Math.Abs(scheduled):C2} the bank has already "
+                        + $"taken out, which leaves {Math.Abs(difference - scheduled):C2} unexplained."
+                        + (ExplainDifference(account, lastKnown, today, difference - scheduled) is { } more
+                            ? " " + more : ""),
+                    _ => ExplainDifference(account, lastKnown, today, difference),
+                },
             };
         }).ToList();
     }
