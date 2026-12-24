@@ -22,8 +22,11 @@ public class ScheduledTransaction
     // it posts (its own bill pay). Subtracting it again from a feed balance would count it twice.
     public bool BankDeducts { get; set; }
 
-    // Reserved for recurring series. Nothing writes it yet.
+    // Set on entries a recurring series generated. SeriesDueDate is the date the series gave it and
+    // never changes, unlike ExpectedDate; together they identify the occurrence.
     public int? SeriesId { get; set; }
+    public ScheduledSeries? Series { get; set; }
+    public DateOnly? SeriesDueDate { get; set; }
 
     // Local time, like Account.BalanceAsOf, which it is compared with.
     public DateTime CreatedAt { get; set; }

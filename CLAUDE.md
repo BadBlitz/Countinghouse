@@ -99,7 +99,8 @@ Reads use `AsNoTracking()`. Writes re-fetch the tracked entity by id and mutate 
 ## Runtime data
 
 Everything lives in `%LOCALAPPDATA%\Countinghouse\` (`AppPaths`): `countinghouse.db`, the Data
-Protection key ring in `keys\`, the optional `accounts.json` account plan, local backup copies in
+Protection key ring in `keys\`, the optional `accounts.json` account plan, the window's last size
+and position in `window.json`, local backup copies in
 `backups\`, and `crash.log`. Nothing is ever written inside the repo. Migrations run automatically
 at startup.
 
@@ -137,12 +138,15 @@ Bootstrap's variables rather than restyling pages one by one. New pages pick it 
 Bootstrap classes.
 
 - **Red ink means a negative amount, and nothing else.** Don't colour a positive figure red because
-  it's spending. Warnings use amber; errors use the red wash with a left rule.
+  it's spending. Balances follow the same rule as amounts (`Ink.For`). Warnings use amber; errors use
+  the red wash with a left rule.
 - Page titles use Libre Caslon Text, and so does the wordmark; everything else is Public Sans with
   tabular figures, so money columns line up. Both fonts are bundled in `wwwroot/fonts` (SIL OFL)
   because the app must render offline.
 - Headings, buttons and nav labels use sentence case.
 - The dashboard's double rule under net worth is the one flourish. Keep other pages quiet.
+- The register is the one page without a width limit. The green "Today" line in it separates what's
+  dated ahead from the rest; scheduled entries due today or overdue sit below it.
 - The logo is `wwwroot/logo.svg`: a house with a five-bar tally. `favicon.ico` (the exe, window
   and installer icon) carries a simplified three-bar version at 16 and 24 px, where the full
   tally blurs.
@@ -191,6 +195,8 @@ moved. `ScheduledTransactionService` handles entry, matching by hand and the pro
   entries take the default from `Account.FeedDeductsScheduled` (on for synced checking accounts).
 - Projection = `CurrentBalance` + pending rows + every open entry not already deducted, with no date
   limit. A pending row matched to a `BankDeducts` entry is left out, or it would count twice.
+- A manual account's `CurrentBalance` includes its future-dated rows, so the projection holds them
+  back until after today.
 - **The sync auto-matches on exact amount and exact date only**, new rows only, one candidate on
   each side. Anything looser is a "possible match" the user confirms, and until then both the entry
   and the real row count.
@@ -198,7 +204,30 @@ moved. `ScheduledTransactionService` handles entry, matching by hand and the pro
   and a category the user or an import chose stays. The sync's update path then leaves payee and
   memo alone. It doesn't use `IsUserModified`, which would also freeze a pending row's amount.
 - An entry a week past its date is flagged and still counted, never dismissed automatically.
-- `SeriesId` is reserved for recurring entries, which would generate ordinary rows 14 days ahead.
+- **A future date entered by hand on a synced account becomes a scheduled entry**, from the New
+  Transaction form or by editing a row's date. Rows that got into the register earlier are offered
+  for conversion. Manual accounts keep them: there's no feed to match, and the register is the
+  balance.
+
+### Recurring payments
+
+`ScheduledSeries` (`/recurring`) is a template and never counts toward anything itself.
+`ScheduledSeriesGenerator` turns each occurrence into an ordinary `ScheduledTransaction` 14 days
+ahead, at startup, at the start of a sync (before new rows are matched) and after an edit.
+
+- An occurrence is identified by `(SeriesId, SeriesDueDate)`, which is unique and never changes;
+  `ExpectedDate` is the user's to move. So a matched, moved or dismissed one isn't generated again.
+- Due dates are counted from `StartDate`, not from the previous one, or a payment on the 31st would
+  drift to the 28th after February.
+- The next amount is the last matched amount, set only by `FollowAmountAsync`. Open entries the
+  user gave their own amount keep it.
+- When the amount differs, a possible match is still offered if the payee normalizes to the one the
+  bank used for the series' last matched payment. It's never matched automatically.
+- Editing details carries only the changed fields to open entries. Changing the next date or the
+  interval replaces the open entries. Matched ones are never touched.
+- Ending a series removes entries not yet due; overdue ones stay, because they may still be owed.
+- `BankDeducts` defaults to off here. The app creates the entry 14 days ahead whatever the bank has
+  done, so its `CreatedAt` says nothing about when the bank deducted.
 
 ## QIF import
 
@@ -293,8 +322,10 @@ indicator drift from the truth.
 - Scheduled payments the bank has already deducted get their own status, `ExplainedBySchedule`,
   only when they match the difference to the cent. It isn't `Balanced`: it rests on what the user
   logged, not on posted rows. When they explain only part, the check stays `Off` and says so.
+- Hand-entered rows dated after today are left out and reported (`FutureCount`). "Today" there is
+  the local date, not the server's UTC date used for the sync window.
 - Unsynced, balance-only and never-synced accounts return `NotApplicable` with a reason.
-- It sums every posted row regardless of date, while reconciliation stops at the statement end
+- It sums every other posted row regardless of date, while reconciliation stops at the statement end
   date, so the two can disagree about a row dated after `BalanceAsOf`, and both be right.
 
 ### Feed health

@@ -1,0 +1,266 @@
+@page "/recurring"
+@inject ScheduledSeriesService SeriesService
+@inject AccountService AccountService
+@inject CategoryService CategoryService
+
+<PageTitle>Recurring payments - Countinghouse</PageTitle>
+
+<h1>Recurring payments</h1>
+
+<p class="text-muted">
+    Bills and deposits that repeat. Each one appears in its account's register
+    @ScheduledSeriesGenerator.DaysAhead days before it's due, counts toward the projected balance, and is matched
+    when the real transaction arrives. The next one is scheduled at whatever the last one came to.
+</p>
+
+@if (series is null)
+{
+    <p class="text-muted">Loading…</p>
+}
+else if (accounts.Count == 0)
+{
+    <p class="text-muted">Add an account first. Accounts that track only a balance can't have scheduled payments.</p>
+}
+else
+{
+    @if (!showForm)
+    {
+        <button class="btn btn-sm btn-primary mb-3" @onclick="BeginAdd">Add a recurring payment</button>
+    }
+    else
+    {
+        <div class="card mb-4">
+            <div class="card-body">
+                <h6 class="card-title">@(form.Id == 0 ? "Add a recurring payment" : "Edit recurring payment")</h6>
+                <div class="row g-2 align-items-end">
+                    <div class="col-auto">
+                        <label class="form-label mb-0 small" for="rec-account">Account</label>
+                        <select id="rec-account" class="form-select form-select-sm" disabled="@(form.Id != 0)" @bind="form.AccountId">
+                            @foreach (var account in accounts)
+                            {
+                                <option value="@account.Id">@account.Name</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-auto">
+                        <label class="form-label mb-0 small" for="rec-payee">Payee</label>
+                        <input id="rec-payee" class="form-control form-control-sm" @bind="form.Payee" />
+                    </div>
+                    <div class="col-auto">
+                        <label class="form-label mb-0 small" for="rec-category">Category</label>
+                        <select id="rec-category" class="form-select form-select-sm" @bind="form.CategoryId">
+                            <option value="">(none)</option>
+                            @foreach (var category in categories)
+                            {
+                                <option value="@category.Id">@category.FullName</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-auto">
+                        <label class="form-label mb-0 small" for="rec-memo">Memo</label>
+                        <input id="rec-memo" class="form-control form-control-sm" @bind="form.Memo" />
+                    </div>
+                    <div class="col-auto">
+                        <label class="form-label mb-0 small" for="rec-amount">Amount (+in / −out)</label>
+                        <input id="rec-amount" type="number" step="0.01" class="form-control form-control-sm" @bind="form.Amount" />
+                    </div>
+                </div>
+                <div class="row g-2 align-items-end mt-1">
+                    <div class="col-auto">
+                        <label class="form-label mb-0 small" for="rec-date">Next payment</label>
+                        <input id="rec-date" type="date" class="form-control form-control-sm" @bind="form.StartDate" />
+                    </div>
+                    <div class="col-auto">
+                        <label class="form-label mb-0 small" for="rec-every">Repeats every</label>
+                        <div class="d-flex gap-1">
+                            <input id="rec-every" type="number" min="1" max="@ScheduledSeriesService.MaxRepeatEvery" step="1"
+                                   class="form-control form-control-sm" style="width: 4.5rem;" @bind="form.RepeatEvery" />
+                            <select class="form-select form-select-sm w-auto" aria-label="Unit" @bind="form.RepeatUnit">
+                                @foreach (var unit in Enum.GetValues<RepeatUnit>())
+                                {
+                                    <option value="@unit">@UnitName(unit, form.RepeatEvery)</option>
+                                }
+                            </select>
+                        </div>
+                    </div>
+                    <div class="col-auto">
+                        <label class="form-label mb-0 small" for="rec-end">Ends on or before (optional)</label>
+                        <input id="rec-end" type="date" class="form-control form-control-sm" @bind="form.EndDate" />
+                    </div>
+                </div>
+                @if (accounts.Any(a => a.Id == form.AccountId && a.IsSynced))
+                {
+                    <div class="form-check mt-2 mb-0">
+                        <input type="checkbox" class="form-check-input" id="rec-deducts" @bind="form.BankDeducts" />
+                        <label class="form-check-label small" for="rec-deducts">
+                            The bank takes this out of the balance before it's paid
+                            <span class="text-muted">
+                                (only if it's set up in the bank's own bill pay at least @ScheduledSeriesGenerator.DaysAhead days
+                                ahead; leave unticked for autopay the biller runs)
+                            </span>
+                        </label>
+                    </div>
+                }
+                @if (error is not null)
+                {
+                    <div class="alert alert-danger py-1 mt-2 mb-0">@error</div>
+                }
+                <div class="d-flex gap-2 mt-3">
+                    <button class="btn btn-sm btn-primary" @onclick="SaveAsync">Save</button>
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="ResetForm">@(form.Id == 0 ? "Clear" : "Undo changes")</button>
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="CloseForm">Cancel</button>
+                </div>
+            </div>
+        </div>
+    }
+
+    @if (series.Count == 0)
+    {
+        <p class="text-muted">Nothing recurring yet. A mortgage payment is a good first one.</p>
+    }
+    else
+    {
+        <table class="table table-sm table-hover align-middle">
+            <thead>
+                <tr>
+                    <th>Payee</th>
+                    <th>Account</th>
+                    <th>Category</th>
+                    <th>Repeats</th>
+                    <th>Next</th>
+                    <th class="text-end">Amount</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in series)
+                {
+                    var item = row.Series;
+                    <tr>
+                        <td>@item.Payee</td>
+                        <td><a href="accounts/@item.AccountId">@item.Account?.Name</a></td>
+                        <td class="text-muted">@item.Category?.FullName</td>
+                        <td>
+                            @Describe(item)
+                            @if (item.EndDate is { } end)
+                            {
+                                <span class="text-muted ms-1">until @end.ToString("M/d/yyyy")</span>
+                            }
+                        </td>
+                        <td class="text-nowrap">@(row.NextDate?.ToString("M/d/yyyy") ?? "Finished")</td>
+                        <td class="text-end text-nowrap @Ink.For(item.Amount)">@item.Amount.ToString("C2")</td>
+                        <td class="text-nowrap text-end">
+                            <button class="btn btn-sm btn-outline-secondary" @onclick="() => BeginEdit(row)">Edit</button>
+                            @if (endConfirmId == item.Id)
+                            {
+                                <button class="btn btn-sm btn-danger" @onclick="() => EndAsync(item.Id)">Confirm</button>
+                            }
+                            else
+                            {
+                                <button class="btn btn-sm btn-outline-danger" title="Stops it and removes its upcoming payments. Past ones stay."
+                                        @onclick="() => endConfirmId = item.Id">End</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    private List<SeriesRow>? series;
+    private List<Account> accounts = [];
+    private List<Category> categories = [];
+    private ScheduledSeries form = new();
+    private SeriesRow? editing;
+    private bool showForm;
+    private int? endConfirmId;
+    private string? error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        accounts = (await AccountService.GetAccountsAsync()).Where(a => a.SyncsTransactions).ToList();
+        categories = await CategoryService.GetCategoriesAsync();
+        await RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        series = await SeriesService.GetSeriesAsync();
+        endConfirmId = null;
+    }
+
+    private void BeginAdd()
+    {
+        editing = null;
+        ResetForm();
+        showForm = true;
+    }
+
+    private void BeginEdit(SeriesRow row)
+    {
+        editing = row;
+        ResetForm();
+        showForm = true;
+    }
+
+    private void CloseForm()
+    {
+        showForm = false;
+        error = null;
+    }
+
+    private void ResetForm()
+    {
+        error = null;
+        form = editing is { Series: var item }
+            ? new ScheduledSeries
+            {
+                Id = item.Id,
+                AccountId = item.AccountId,
+                Payee = item.Payee,
+                Memo = item.Memo,
+                CategoryId = item.CategoryId,
+                Amount = item.Amount,
+                BankDeducts = item.BankDeducts,
+                RepeatEvery = item.RepeatEvery,
+                RepeatUnit = item.RepeatUnit,
+                StartDate = editing.NextDate ?? DateOnly.FromDateTime(DateTime.Today),
+                EndDate = item.EndDate,
+            }
+            : new ScheduledSeries
+            {
+                // Checking accounts sort first, and that's where bills are paid from.
+                AccountId = accounts[0].Id,
+                StartDate = DateOnly.FromDateTime(DateTime.Today),
+            };
+    }
+
+    private async Task SaveAsync()
+    {
+        error = form.Id == 0 ? await SeriesService.AddAsync(form) : await SeriesService.UpdateAsync(form);
+        if (error is not null)
+            return;
+        CloseForm();
+        await RefreshAsync();
+    }
+
+    private async Task EndAsync(int id)
+    {
+        await SeriesService.EndAsync(id);
+        if (showForm && form.Id == id)
+            CloseForm();
+        await RefreshAsync();
+    }
+
+    private static string Describe(ScheduledSeries item) => item.RepeatEvery == 1
+        ? $"Every {UnitName(item.RepeatUnit, 1)}"
+        : $"Every {item.RepeatEvery} {UnitName(item.RepeatUnit, item.RepeatEvery)}";
+
+    private static string UnitName(RepeatUnit unit, int count)
+    {
+        var plural = unit.ToString().ToLowerInvariant();
+        return count == 1 ? plural[..^1] : plural;
+    }
+}

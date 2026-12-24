@@ -4,7 +4,7 @@
     <div class="card-body">
         <h6 class="card-title">Schedule a payment</h6>
         <p class="text-muted small mb-2">
-            For money you know is coming or going. It counts toward the projected balance, and it's matched
+            For something that hasn't happened yet, in or out. It counts toward the projected balance, and it's matched
             to the real transaction when a sync brings in the same amount on the same date.
         </p>
         <div class="row g-2 align-items-end">
@@ -34,9 +34,6 @@
                 <label class="form-label mb-0 small" for="sched-amount">Amount (+in / −out)</label>
                 <input id="sched-amount" type="number" step="0.01" class="form-control form-control-sm" @bind="entry.Amount" />
             </div>
-            <div class="col-auto">
-                <button class="btn btn-sm btn-primary" @onclick="AddAsync">Schedule</button>
-            </div>
         </div>
         @if (Account.IsSynced)
         {
@@ -52,6 +49,11 @@
         {
             <div class="alert alert-danger py-1 mt-2 mb-0">@error</div>
         }
+        <div class="d-flex gap-2 mt-3">
+            <button class="btn btn-sm btn-primary" @onclick="AddAsync">Schedule</button>
+            <button class="btn btn-sm btn-outline-secondary" @onclick="Clear">Clear</button>
+            <button class="btn btn-sm btn-outline-secondary" @onclick="OnClose">Cancel</button>
+        </div>
     </div>
 </div>
 
@@ -59,26 +61,30 @@
     [Parameter, EditorRequired] public Account Account { get; set; } = default!;
     [Parameter, EditorRequired] public List<Category> Categories { get; set; } = default!;
     [Parameter] public EventCallback OnAdded { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
 
     private ScheduledTransaction entry = new();
     private string? error;
 
-    protected override void OnInitialized() => ResetEntry();
+    protected override void OnInitialized() => Clear();
 
-    private void ResetEntry() =>
+    private void Clear()
+    {
+        error = null;
         entry = new ScheduledTransaction
         {
             AccountId = Account.Id,
             ExpectedDate = DateOnly.FromDateTime(DateTime.Today),
             BankDeducts = Account.FeedDeductsScheduled,
         };
+    }
 
     private async Task AddAsync()
     {
         error = await ScheduledTransactionService.AddAsync(entry);
         if (error is not null)
             return;
-        ResetEntry();
+        Clear();
         await OnAdded.InvokeAsync();
     }
 }

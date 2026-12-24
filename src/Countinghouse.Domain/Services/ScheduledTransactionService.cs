@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Countinghouse.Domain.Data;
 using Countinghouse.Domain.Entities;
@@ -17,7 +18,7 @@ public sealed record AccountForecast
 {
     public required int AccountId { get; init; }
 
-    // Today's balance plus the feed's pending rows, before any scheduled entry.
+    // Today's balance plus the feed's pending rows, before anything scheduled or dated ahead.
     public required decimal StartingBalance { get; init; }
 
     // Soonest first.
@@ -48,6 +49,75 @@ public class ScheduledTransactionService(IDbContextFactory<CountinghouseContext>
 
     // How far either side of the expected date the by-hand match list reaches.
     public const int ManualMatchDays = 30;
+
+    // A hand-entered register row dated after today: money that hasn't moved, entered as if it had.
+    // Rows from the feed or an import are the bank's or Quicken's word and aren't second-guessed.
+    public static Expression<Func<Transaction, bool>> IsFutureHandEntry(DateOnly today) =>
+        t => t.PostedDate > today && t.Source == TransactionSource.Manual && t.ImportBatchId == null;
+
+    // Whether a future-dated entry on this account belongs here rather than in the register. Only
+    // where a sync will bring the real transaction: with no feed there is nothing to match it to,
+    // and on a manual account the register is the balance.
+    public static bool SchedulesFutureEntries(Account account) =>
+        account.IsSynced && account.SyncsTransactions;
+
+    // How many rows ConvertFutureEntriesAsync would move, and what they add up to.
+    public async Task<(int Count, decimal Total)> GetFutureEntriesAsync(int accountId, DateOnly? today = null)
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        var amounts = await Convertible(db, accountId, today ?? Today).Select(t => t.Amount).ToListAsync();
+        return (amounts.Count, amounts.Sum());
+    }
+
+    // Replaces hand-entered future rows with scheduled entries, so the real transaction is matched
+    // when it arrives instead of landing beside them. Returns how many were moved.
+    //
+    // bankDeducts is the caller's to ask about: whether the bank has already taken these out can't
+    // be read off the rows, and guessing yes would overstate the projected balance.
+    public async Task<int> ConvertFutureEntriesAsync(
+        int accountId, bool bankDeducts, int? onlyTransactionId = null, DateOnly? today = null)
+    {
+        await using var db = await factory.CreateDbContextAsync();
+        var rows = await Convertible(db, accountId, today ?? Today)
+            .Where(t => onlyTransactionId == null || t.Id == onlyTransactionId)
+            .ToListAsync();
+        if (rows.Count == 0)
+            return 0;
+
+        foreach (var row in rows)
+        {
+            var entry = new ScheduledTransaction { AccountId = accountId, CreatedAt = DateTime.Now };
+            CopyEditable(FromTransaction(row, bankDeducts), entry);
+            db.ScheduledTransactions.Add(entry);
+        }
+        db.Transactions.RemoveRange(rows);
+        await db.SaveChangesAsync();
+        await BalanceCalculator.RecalculateAsync(db, accountId);
+        return rows.Count;
+    }
+
+    // An entry has no check number of its own, so one is kept in the memo.
+    public static ScheduledTransaction FromTransaction(Transaction row, bool bankDeducts) => new()
+    {
+        AccountId = row.AccountId,
+        ExpectedDate = row.PostedDate,
+        Amount = row.Amount,
+        Payee = row.Payee,
+        Memo = string.IsNullOrWhiteSpace(row.CheckNumber)
+            ? row.Memo
+            : $"Check {row.CheckNumber.Trim()} {row.Memo}".Trim(),
+        CategoryId = row.CategoryId,
+        BankDeducts = bankDeducts,
+    };
+
+    // Reconciled rows are part of a closed statement, and a matched row already has its entry.
+    private static IQueryable<Transaction> Convertible(CountinghouseContext db, int accountId, DateOnly today) =>
+        db.Transactions
+            .Where(IsFutureHandEntry(today))
+            .Where(t => t.AccountId == accountId
+                        && t.ClearedStatus != ClearedStatus.Reconciled
+                        && t.Account!.SimpleFinConnectionId != null
+                        && !db.ScheduledTransactions.Any(s => s.MatchedTransactionId == t.Id));
 
     // Returns an error message, or null when it saved.
     public async Task<string?> AddAsync(ScheduledTransaction entry)
@@ -102,6 +172,7 @@ public class ScheduledTransactionService(IDbContextFactory<CountinghouseContext>
             return "That transaction is already matched to another scheduled entry.";
 
         ScheduledMatcher.Link(entry, row);
+        await ScheduledSeriesGenerator.FollowAmountAsync(db, entry, row.Amount);
         await db.SaveChangesAsync();
         return null;
     }
@@ -117,7 +188,11 @@ public class ScheduledTransactionService(IDbContextFactory<CountinghouseContext>
             return;
 
         var rules = await db.CategoryRules.AsNoTracking().Where(r => r.IsEnabled).ToListAsync();
+        var settledAt = entry.MatchedTransaction.Amount;
         ScheduledMatcher.Unlink(entry, entry.MatchedTransaction, rules);
+        // Undoes what the match taught the series, unless something else has set the amount since.
+        if (await db.ScheduledSeries.AnyAsync(s => s.Id == entry.SeriesId && s.Amount == settledAt))
+            await ScheduledSeriesGenerator.FollowAmountAsync(db, entry, entry.Amount);
         await db.SaveChangesAsync();
     }
 
@@ -183,24 +258,47 @@ public class ScheduledTransactionService(IDbContextFactory<CountinghouseContext>
                 .ToListAsync())
             .ToLookup(t => t.AccountId, t => t.Amount);
 
+        // A manual balance is the sum of its register, future rows included. Those are held back
+        // until after today, or the projection would start from money that hasn't moved.
+        var future = (await db.Transactions.AsNoTracking()
+                .Where(t => accountIds.Contains(t.AccountId) && t.PostedDate > today
+                            && t.Account!.SimpleFinConnectionId == null)
+                .Select(t => new { t.AccountId, t.Amount })
+                .ToListAsync())
+            .ToLookup(t => t.AccountId, t => t.Amount);
+
         var nearby = (await UnmatchedAsync(db, accountIds,
                 entries.Min(s => s.ExpectedDate).AddDays(-PossibleMatchDaysBefore),
                 entries.Max(s => s.ExpectedDate).AddDays(PossibleMatchDaysAfter)))
-            .ToLookup(t => (t.AccountId, t.Amount));
+            .ToLookup(t => t.AccountId);
+
+        // What the bank called each series' most recent payment. A repeating bill whose amount
+        // changes can be recognised by that when the amount alone wouldn't offer it.
+        var seriesIds = entries.Where(s => s.SeriesId != null).Select(s => s.SeriesId!.Value).Distinct().ToList();
+        var seriesPayees = (await db.ScheduledTransactions.AsNoTracking()
+                .Where(s => s.SeriesId != null && seriesIds.Contains(s.SeriesId.Value)
+                            && s.MatchedTransactionId != null && s.FeedPayee != null)
+                .Select(s => new { SeriesId = s.SeriesId!.Value, s.SeriesDueDate, s.FeedPayee })
+                .ToListAsync())
+            .GroupBy(s => s.SeriesId)
+            .ToDictionary(g => g.Key, g => PayeeNormalizer.Normalize(g.MaxBy(s => s.SeriesDueDate)!.FeedPayee));
 
         return entries.GroupBy(s => s.AccountId).ToDictionary(
             g => g.Key,
-            g => Project(g.First().Account!, g, pending[g.Key].Sum(), nearby, today));
+            g => Project(g.First().Account!, g, pending[g.Key].Sum(), future[g.Key].Sum(),
+                nearby[g.Key].ToList(), seriesPayees, today));
     }
 
     private static AccountForecast Project(
         Account account,
         IEnumerable<ScheduledTransaction> entries,
         decimal pending,
-        ILookup<(int, decimal), Transaction> nearby,
+        decimal future,
+        List<Transaction> nearby,
+        Dictionary<int, string> seriesPayees,
         DateOnly today)
     {
-        var start = account.CurrentBalance + pending;
+        var start = account.CurrentBalance + pending - future;
         var balance = start;
         var (lowest, lowestDate) = (start, today);
         var rows = new List<ScheduledRow>();
@@ -210,19 +308,20 @@ public class ScheduledTransactionService(IDbContextFactory<CountinghouseContext>
                      .GroupBy(s => s.ExpectedDate < today ? today : s.ExpectedDate)
                      .OrderBy(g => g.Key))
         {
+            if (day.Key > today)
+                AddFuture();
+
             foreach (var entry in day.OrderBy(s => s.ExpectedDate).ThenBy(s => s.Id))
             {
                 var deducted = entry.IsInFeedBalance(account);
                 if (!deducted)
                     balance += entry.Amount;
 
-                var from = entry.ExpectedDate.AddDays(-PossibleMatchDaysBefore);
-                var to = entry.ExpectedDate.AddDays(PossibleMatchDaysAfter);
                 rows.Add(new ScheduledRow(
                     entry, balance, deducted,
                     Overdue: entry.ExpectedDate.AddDays(OverdueAfterDays) < today,
-                    nearby[(entry.AccountId, entry.Amount)]
-                        .Where(t => t.PostedDate >= from && t.PostedDate <= to)
+                    nearby
+                        .Where(t => IsPossibleMatch(entry, t, seriesPayees))
                         .OrderBy(t => t.PostedDate)
                         .ToList()));
             }
@@ -231,6 +330,8 @@ public class ScheduledTransactionService(IDbContextFactory<CountinghouseContext>
             if (balance < lowest)
                 (lowest, lowestDate) = (balance, day.Key);
         }
+
+        AddFuture();
 
         return new AccountForecast
         {
@@ -245,6 +346,28 @@ public class ScheduledTransactionService(IDbContextFactory<CountinghouseContext>
             Minimum = account.MinimumBalance
                       ?? (account.AccountType is AccountType.Checking or AccountType.Savings ? 0m : null),
         };
+
+        // All at once, right after today: the same order the register lists them in.
+        void AddFuture()
+        {
+            balance += future;
+            future = 0m;
+        }
+    }
+
+    private static bool IsPossibleMatch(
+        ScheduledTransaction entry, Transaction row, Dictionary<int, string> seriesPayees)
+    {
+        if (row.PostedDate < entry.ExpectedDate.AddDays(-PossibleMatchDaysBefore)
+            || row.PostedDate > entry.ExpectedDate.AddDays(PossibleMatchDaysAfter))
+            return false;
+        if (row.Amount == entry.Amount)
+            return true;
+        return entry.SeriesId is { } id
+               && Math.Sign(row.Amount) == Math.Sign(entry.Amount)
+               && seriesPayees.TryGetValue(id, out var payee)
+               && payee.Length > 0
+               && PayeeNormalizer.Normalize(row.Payee) == payee;
     }
 
     private static Task<List<Transaction>> UnmatchedAsync(

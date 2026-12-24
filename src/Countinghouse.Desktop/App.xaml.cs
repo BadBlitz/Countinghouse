@@ -59,6 +59,7 @@ public partial class App : Application
         services.AddScoped<AccountService>();
         services.AddScoped<TransactionService>();
         services.AddScoped<ScheduledTransactionService>();
+        services.AddScoped<ScheduledSeriesService>();
         services.AddScoped<CategoryService>();
         services.AddScoped<CategoryRuleService>();
         services.AddScoped<HistoryCategorizer>();
@@ -116,9 +117,9 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Migrates to the current schema and records today's balance snapshots, before the window is
-    /// shown. Blocking is deliberate: both steps must finish before a component can read the
-    /// database, and neither is slow against a local SQLite file.
+    /// Migrates to the current schema, records today's balance snapshots and schedules recurring
+    /// payments coming due, before the window is shown. Blocking is deliberate: these steps must finish before a component can read the
+    /// database, and none is slow against a local SQLite file.
     /// </summary>
     private void InitializeDatabase()
     {
@@ -132,6 +133,8 @@ public partial class App : Application
         // means the net-worth series has a point for every day the app was opened, not only days
         // with a sync.
         BalanceSnapshotWriter.RecordAllAsync(db).GetAwaiter().GetResult();
+
+        ScheduledSeriesGenerator.GenerateAsync(db, DateOnly.FromDateTime(DateTime.Today)).GetAwaiter().GetResult();
     }
 
     /// <summary>
