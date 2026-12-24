@@ -11,9 +11,9 @@ transactions, imports history from Quicken QIF exports, syncs live data through 
 storage, no authentication.
 
 Built so far: accounts and manual entry, QIF import, reconciliation (including against the synced
-balance), SimpleFIN sync, balance snapshots, the net-worth and spending-by-category reports, the
-register balance check, feed-health monitoring, categorization rules and history guesses, backups,
-and the installer with self-update.
+balance), SimpleFIN sync, scheduled transactions with a projected balance, balance snapshots, the
+net-worth and spending-by-category reports, the register balance check, feed-health monitoring,
+categorization rules and history guesses, backups, and the installer with self-update.
 
 ## No personal data in the repo
 
@@ -159,6 +159,7 @@ Bootstrap classes.
   their feed reads low for days before a bill posts while the register is correct. Whether
   complete-history accounts should take their balance from the register rather than the feed is
   deliberately undecided. Investment accounts would keep the feed either way; they have no register.
+  Payments logged as scheduled (below) explain the difference without settling the question.
 
 ### Balance snapshots
 
@@ -174,6 +175,30 @@ for good. That's why there are three write points:
 
 The row is dated from `Account.BalanceAsOf`, the bank's own timestamp, not today, so a feed that
 hasn't refreshed isn't filed under the wrong day.
+
+## Scheduled transactions
+
+`ScheduledTransaction` is a payment or deposit the user knows is coming. It's a separate table, not
+a flag on `Transaction`, so nothing that sums or reads the register can see money that hasn't
+moved. `ScheduledTransactionService` handles entry, matching by hand and the projection;
+`ScheduledMatcher` does the linking.
+
+- Open, matched and dismissed are derived from `MatchedTransactionId` and `DismissedAt`, not stored.
+  The foreign key is `SetNull`, so deleting the real transaction by any route reopens the entry.
+- **`BankDeducts` means the feed balance drops when the payment is scheduled**, so the projection
+  must not subtract it again. It counts as deducted only once `BalanceAsOf` is later than the
+  entry's `CreatedAt`; until then the published balance can't be relied on to include it. New
+  entries take the default from `Account.FeedDeductsScheduled` (on for synced checking accounts).
+- Projection = `CurrentBalance` + pending rows + every open entry not already deducted, with no date
+  limit. A pending row matched to a `BankDeducts` entry is left out, or it would count twice.
+- **The sync auto-matches on exact amount and exact date only**, new rows only, one candidate on
+  each side. Anything looser is a "possible match" the user confirms, and until then both the entry
+  and the real row count.
+- A match puts the user's payee, memo and category on the real row; blanks keep the feed's values,
+  and a category the user or an import chose stays. The sync's update path then leaves payee and
+  memo alone. It doesn't use `IsUserModified`, which would also freeze a pending row's amount.
+- An entry a week past its date is flagged and still counted, never dismissed automatically.
+- `SeriesId` is reserved for recurring entries, which would generate ordinary rows 14 days ahead.
 
 ## QIF import
 
@@ -265,6 +290,9 @@ indicator drift from the truth.
   lock the register, and a match produced by two offsetting errors would lock in bad data.
 - A known unreachable gap *explains* a difference; it doesn't suppress the check. An account that
   balances despite a gap has proved nothing was lost.
+- Scheduled payments the bank has already deducted get their own status, `ExplainedBySchedule`,
+  only when they match the difference to the cent. It isn't `Balanced`: it rests on what the user
+  logged, not on posted rows. When they explain only part, the check stays `Off` and says so.
 - Unsynced, balance-only and never-synced accounts return `NotApplicable` with a reason.
 - It sums every posted row regardless of date, while reconciliation stops at the statement end
   date, so the two can disagree about a row dated after `BalanceAsOf`, and both be right.

@@ -186,6 +186,21 @@ h1:focus {
     overflow-wrap: anywhere;
 }
 
+/* Scheduled entries: expected, not posted. Set apart from the register proper by a heavier rule. */
+.table > tbody.scheduled {
+    --bs-table-color: var(--ink-soft);
+    font-style: italic;
+}
+
+    .table > tbody.scheduled > tr:last-child > td {
+        border-bottom: 2px solid var(--rule-strong);
+    }
+
+    .table > tbody.scheduled .badge, .table > tbody.scheduled .btn, .table > tbody.scheduled .form-control,
+    .table > tbody.scheduled .form-select {
+        font-style: normal;
+    }
+
 code {
     color: var(--ink-soft);
     font-size: 0.875em;

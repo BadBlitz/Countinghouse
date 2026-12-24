@@ -58,6 +58,7 @@ public partial class App : Application
         // DbContext would now leak it for the whole session.
         services.AddScoped<AccountService>();
         services.AddScoped<TransactionService>();
+        services.AddScoped<ScheduledTransactionService>();
         services.AddScoped<CategoryService>();
         services.AddScoped<CategoryRuleService>();
         services.AddScoped<HistoryCategorizer>();

@@ -149,6 +149,12 @@ else
                                 {
                                     <td class="text-end">
                                         @account.Inserted
+                                        @if (account.ScheduledMatched > 0)
+                                        {
+                                            <span class="text-muted small" title="Matched to a payment you had scheduled">
+                                                (@account.ScheduledMatched scheduled)
+                                            </span>
+                                        }
                                         @if (account.AutoCategorized > 0)
                                         {
                                             <span class="text-muted small" title="Filled in by a categorization rule">

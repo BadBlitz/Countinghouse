@@ -1,0 +1,203 @@
+@inject ScheduledTransactionService ScheduledTransactionService
+
+@* The open scheduled entries, as the first group of rows in an account's register table. They sit
+   in the register's own columns so the projected balance reads on from the real one, and in muted
+   italics because none of it has happened yet. Furthest away first, matching the register. *@
+
+<tbody class="scheduled">
+    @foreach (var row in Forecast.Rows.Reverse())
+    {
+        var entry = row.Entry;
+        @if (editModel is not null && editModel.Id == entry.Id)
+        {
+            <tr>
+                <td><input type="date" class="form-control form-control-sm" aria-label="Expected date" @bind="editModel.ExpectedDate" /></td>
+                <td colspan="2"><input class="form-control form-control-sm" aria-label="Payee" @bind="editModel.Payee" /></td>
+                <td>
+                    <select class="form-select form-select-sm" aria-label="Category" @bind="editModel.CategoryId">
+                        <option value="">(none)</option>
+                        @foreach (var category in Categories)
+                        {
+                            <option value="@category.Id">@category.FullName</option>
+                        }
+                    </select>
+                </td>
+                <td colspan="2"><input class="form-control form-control-sm" aria-label="Memo" @bind="editModel.Memo" /></td>
+                <td><input type="number" step="0.01" class="form-control form-control-sm text-end" aria-label="Amount" @bind="editModel.Amount" /></td>
+                <td>
+                    @if (Account.IsSynced)
+                    {
+                        <label class="small">
+                            <input type="checkbox" class="form-check-input" @bind="editModel.BankDeducts" />
+                            Bank deducts now
+                        </label>
+                    }
+                </td>
+                <td class="text-nowrap">
+                    <button class="btn btn-sm btn-primary" @onclick="SaveEditAsync">Save</button>
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="() => editModel = null">Cancel</button>
+                </td>
+            </tr>
+        }
+        else
+        {
+            <tr>
+                <td>@entry.ExpectedDate.ToString("M/d/yyyy")</td>
+                <td colspan="2">
+                    @entry.Payee
+                    @if (row.Overdue)
+                    {
+                        <span class="badge text-bg-warning ms-1" title="It's more than a week past its date and nothing has matched it.">Not seen yet</span>
+                    }
+                </td>
+                <td>@entry.Category?.FullName</td>
+                <td colspan="2">@entry.Memo</td>
+                <td class="text-end @(entry.Amount < 0 ? "text-danger" : "")">@entry.Amount.ToString("C2")</td>
+                <td class="text-end">
+                    <span class="@(row.ProjectedBalance < 0 ? "text-danger" : "")">@row.ProjectedBalance.ToString("C2")</span>
+                    @if (row.AlreadyDeducted)
+                    {
+                        <div class="small" title="The bank took this out of the balance when it was scheduled, so it isn't subtracted again.">already out</div>
+                    }
+                </td>
+                <td class="text-nowrap">
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="() => BeginEdit(entry)">Edit</button>
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="() => ToggleMatchAsync(entry.Id)">Match</button>
+                    @if (dismissConfirmId == entry.Id)
+                    {
+                        <button class="btn btn-sm btn-danger" @onclick="() => DismissAsync(entry.Id)">Confirm</button>
+                    }
+                    else
+                    {
+                        <button class="btn btn-sm btn-outline-danger" @onclick="() => dismissConfirmId = entry.Id">Dismiss</button>
+                    }
+                </td>
+            </tr>
+            @if (matchingId == entry.Id)
+            {
+                <tr class="match-row">
+                    <td></td>
+                    <td colspan="8">
+                        @if (candidates.Count == 0)
+                        {
+                            <span>No unmatched transactions within @ScheduledTransactionService.ManualMatchDays days of this date.</span>
+                        }
+                        else
+                        {
+                            <div class="d-flex gap-2 align-items-center flex-wrap">
+                                <label for="match-@entry.Id">Match to</label>
+                                <select id="match-@entry.Id" class="form-select form-select-sm w-auto" @bind="candidateId">
+                                    @foreach (var candidate in candidates)
+                                    {
+                                        <option value="@candidate.Id">@Describe(candidate)</option>
+                                    }
+                                </select>
+                                <button class="btn btn-sm btn-primary" @onclick="() => MatchAsync(entry.Id, candidateId)">Match</button>
+                            </div>
+                        }
+                    </td>
+                </tr>
+            }
+            else
+            {
+                @foreach (var possible in row.PossibleMatches)
+                {
+                    <tr class="match-row">
+                        <td></td>
+                        <td colspan="8">
+                            Possible match: @Describe(possible)
+                            <button class="btn btn-sm btn-primary ms-2" @onclick="() => MatchAsync(entry.Id, possible.Id)">Yes, match it</button>
+                        </td>
+                    </tr>
+                }
+            }
+        }
+    }
+    @if (error is not null)
+    {
+        <tr><td colspan="9"><div class="alert alert-danger py-1 mb-0">@error</div></td></tr>
+    }
+</tbody>
+
+@code {
+    [Parameter, EditorRequired] public Account Account { get; set; } = default!;
+    [Parameter, EditorRequired] public AccountForecast Forecast { get; set; } = default!;
+    [Parameter, EditorRequired] public List<Category> Categories { get; set; } = default!;
+
+    // Raised after anything here changes the register or the forecast.
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private ScheduledTransaction? editModel;
+    private int? dismissConfirmId;
+    private int? matchingId;
+    private int candidateId;
+    private List<Transaction> candidates = [];
+    private string? error;
+
+    private void BeginEdit(ScheduledTransaction entry)
+    {
+        Reset();
+        editModel = new ScheduledTransaction
+        {
+            Id = entry.Id,
+            AccountId = entry.AccountId,
+            ExpectedDate = entry.ExpectedDate,
+            Amount = entry.Amount,
+            Payee = entry.Payee,
+            Memo = entry.Memo,
+            CategoryId = entry.CategoryId,
+            BankDeducts = entry.BankDeducts,
+        };
+    }
+
+    private async Task SaveEditAsync()
+    {
+        if (editModel is null)
+            return;
+        error = await ScheduledTransactionService.UpdateAsync(editModel);
+        if (error is null)
+            await ChangedAsync();
+    }
+
+    private async Task ToggleMatchAsync(int entryId)
+    {
+        var opening = matchingId != entryId;
+        Reset();
+        if (!opening)
+            return;
+        candidates = await ScheduledTransactionService.GetMatchCandidatesAsync(entryId);
+        candidateId = candidates.FirstOrDefault()?.Id ?? 0;
+        matchingId = entryId;
+    }
+
+    private async Task MatchAsync(int entryId, int transactionId)
+    {
+        error = await ScheduledTransactionService.MatchAsync(entryId, transactionId);
+        if (error is null)
+            await ChangedAsync();
+    }
+
+    private async Task DismissAsync(int entryId)
+    {
+        await ScheduledTransactionService.DismissAsync(entryId);
+        await ChangedAsync();
+    }
+
+    private Task ChangedAsync()
+    {
+        Reset();
+        return OnChanged.InvokeAsync();
+    }
+
+    private void Reset()
+    {
+        editModel = null;
+        dismissConfirmId = null;
+        matchingId = null;
+        candidates = [];
+        error = null;
+    }
+
+    private static string Describe(Transaction txn) =>
+        $"{txn.PostedDate:M/d/yyyy}  {txn.Payee}  {txn.Amount:C2}";
+}

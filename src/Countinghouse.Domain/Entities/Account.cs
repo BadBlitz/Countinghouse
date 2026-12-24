@@ -36,6 +36,18 @@ public class Account
         ExpectedMovement == MovementExpectation.MarketDays
         || (ExpectedMovement == MovementExpectation.WithinDays && ExpectedMovementDays > 0);
 
+    // Null means "decide from the account type". Some banks take a bill-pay payment out of the
+    // balance they publish as soon as it's scheduled; this is what a new scheduled entry on the
+    // account assumes, and each entry can say otherwise.
+    public bool? FeedDeductsScheduledOverride { get; set; }
+
+    // Null falls back to zero on cash accounts. See ScheduledTransactionService.
+    public decimal? MinimumBalance { get; set; }
+
+    public bool FeedDeductsScheduledByDefault => IsSynced && AccountType == AccountType.Checking;
+    public bool FeedDeductsScheduled =>
+        IsSynced && (FeedDeductsScheduledOverride ?? FeedDeductsScheduledByDefault);
+
     public List<Transaction> Transactions { get; set; } = [];
 
     public bool IsSynced => SimpleFinConnectionId is not null;

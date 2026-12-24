@@ -1,6 +1,7 @@
 @page "/"
 @inject AccountService AccountService
 @inject TransactionService TransactionService
+@inject ScheduledTransactionService ScheduledTransactionService
 @inject DatabaseBackupService BackupService
 @inject BalanceCheckService BalanceCheckService
 @inject FeedHealthService FeedHealthService
@@ -78,6 +79,12 @@ else
                             <td class="text-muted">@(account.BalanceAsOf?.ToString("MMM d") ?? "")</td>
                             <td class="text-end money @(account.CurrentBalance < 0 ? "negative" : "")">
                                 @account.CurrentBalance.ToString("C2")
+                                @if (forecasts?.GetValueOrDefault(account.Id) is { } forecast)
+                                {
+                                    <div class="projected">
+                                        Projected <span class="money @(forecast.ProjectedBalance < 0 ? "negative" : "")">@forecast.ProjectedBalance.ToString("C2")</span>
+                                    </div>
+                                }
                             </td>
                         </tr>
                     }
@@ -126,6 +133,7 @@ else
     private BackupStatus? backupStatus;
     private Dictionary<int, AccountBalanceCheck>? checks;
     private Dictionary<int, AccountFeedHealth>? feedHealth;
+    private Dictionary<int, AccountForecast>? forecasts;
 
     private int OpenCount => accounts?.Count(a => !a.IsClosed) ?? 0;
 
@@ -135,6 +143,7 @@ else
         netWorth = await AccountService.GetNetWorthAsync();
         recent = await TransactionService.GetRecentAsync();
         backupStatus = await BackupService.GetStatusAsync();
+        forecasts = await ScheduledTransactionService.GetForecastsAsync();
         // Read-only arithmetic — it never marks anything reconciled. See BalanceCheckService.
         checks = (await BalanceCheckService.CheckAllAsync()).ToDictionary(c => c.AccountId);
         // Whether the register adds up and whether the feed is alive are different questions —
@@ -146,6 +155,26 @@ else
     // the feed check stay separate underneath; they just share a column here.
     private RenderFragment AccountStatus(Account account) => __builder =>
     {
+        // Upcoming payments come first and apply to manual accounts too: they're about the money,
+        // not the feed.
+        if (forecasts?.GetValueOrDefault(account.Id) is { } forecast)
+        {
+            if (forecast.BelowMinimum)
+            {
+                <a href="accounts/@account.Id" class="badge text-bg-warning text-decoration-none me-1"
+                   title="Counting scheduled payments, the balance falls below @(forecast.Minimum!.Value.ToString("C2")).">
+                    Low @forecast.LowestDate.ToString("MMM d")
+                </a>
+            }
+            if (forecast.OverdueCount > 0)
+            {
+                <a href="accounts/@account.Id" class="badge text-bg-warning text-decoration-none me-1"
+                   title="Scheduled more than a week ago, and no transaction has matched.">
+                    @forecast.OverdueCount not seen yet
+                </a>
+            }
+        }
+
         if (account.SimpleFinConnectionId is null)
         {
             <span class="text-muted">Manual</span>
@@ -154,7 +183,7 @@ else
 
         var check = checks?.GetValueOrDefault(account.Id);
         var health = feedHealth?.GetValueOrDefault(account.Id);
-        var registerOff = check is { Applies: true } && check.Status != BalanceCheckStatus.Balanced;
+        var registerOff = check is { Applies: true } && check.Status == BalanceCheckStatus.Off;
         var feedOff = health is { Applies: true } && health.Status != FeedHealthStatus.Ok;
 
         if (registerOff)
@@ -168,7 +197,11 @@ else
         {
             <FeedHealthBadge Health="health" />
         }
-        if (!registerOff && !feedOff)
+        if (!registerOff && !feedOff && check?.Status == BalanceCheckStatus.ExplainedBySchedule)
+        {
+            <span class="in-sync" title="@check.Note">&#x2713; In sync, counting scheduled</span>
+        }
+        else if (!registerOff && !feedOff)
         {
             <span class="in-sync" title="The bank feed is current and the register adds up to its balance.">
                 &#x2713; In sync

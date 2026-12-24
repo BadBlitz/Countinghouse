@@ -21,6 +21,9 @@ public sealed record AccountSyncResult
     // Newly-inserted rows no rule matched that the history pass filled in. Kept apart from
     // AutoCategorized because these are guesses, marked for review, and a rule is not.
     public int HistoryCategorized { get; init; }
+
+    // Newly-inserted rows linked to a payment the user had scheduled.
+    public int ScheduledMatched { get; init; }
     public decimal Balance { get; init; }
     public DateOnly? Cutoff { get; init; }
 
@@ -198,8 +201,15 @@ public sealed class SimpleFinSyncService(
             .Where(t => t.AccountId == account.Id && t.ExternalId != null && externalIds.Contains(t.ExternalId))
             .ToDictionaryAsync(t => t.ExternalId!, cancellationToken);
 
+        // Rows a scheduled entry was matched to. The user's payee and memo replaced the feed's on
+        // those, and the update below must not put the feed's back.
+        var existingIds = existing.Values.Select(t => t.Id).ToList();
+        var scheduled = await db.ScheduledTransactions
+            .Where(s => s.MatchedTransactionId != null && existingIds.Contains(s.MatchedTransactionId.Value))
+            .ToDictionaryAsync(s => s.MatchedTransactionId!.Value, cancellationToken);
+
         int updated = 0, skipped = 0, protectedCount = 0;
-        var appliedRuleIds = new List<int>();
+        var ruleMatches = new List<(Transaction Row, int RuleId)>();
         var newRows = new List<Transaction>();
 
         foreach (var remoteTransaction in remoteAccount.Transactions)
@@ -225,8 +235,19 @@ public sealed class SimpleFinSyncService(
 
                 row.Amount = remoteTransaction.Amount;
                 row.PostedDate = remoteTransaction.PostedDate;
-                row.Payee = remoteTransaction.BestPayee;
-                row.Memo = remoteTransaction.Memo;
+                if (scheduled.TryGetValue(row.Id, out var entry))
+                {
+                    // Kept current so that unmatching restores what the bank says now.
+                    entry.FeedPayee = remoteTransaction.BestPayee;
+                    entry.FeedMemo = remoteTransaction.Memo;
+                    if (string.IsNullOrWhiteSpace(entry.Memo))
+                        row.Memo = remoteTransaction.Memo;
+                }
+                else
+                {
+                    row.Payee = remoteTransaction.BestPayee;
+                    row.Memo = remoteTransaction.Memo;
+                }
                 row.Pending = remoteTransaction.Pending;
                 // Never walk a reconciled row back to merely cleared — that would silently
                 // reopen a closed statement.
@@ -240,9 +261,6 @@ public sealed class SimpleFinSyncService(
             // a rule overwriting a hand-picked category is indistinguishable from the edit never
             // having saved.
             var matched = CategoryRuleService.FirstMatch(rules, remoteTransaction.BestPayee);
-            if (matched is not null)
-                appliedRuleIds.Add(matched.Id);
-
             var newRow = new Transaction
             {
                 AccountId = account.Id,
@@ -260,7 +278,18 @@ public sealed class SimpleFinSyncService(
             };
             db.Transactions.Add(newRow);
             newRows.Add(newRow);
+            if (matched is not null)
+                ruleMatches.Add((newRow, matched.Id));
         }
+
+        var scheduledMatched = await ScheduledMatcher.ApplyAsync(db, account.Id, newRows, cancellationToken);
+
+        // Counted after matching: a scheduled entry's category replaces the rule's, and a rule
+        // whose answer wasn't used didn't do anything.
+        var appliedRuleIds = ruleMatches
+            .Where(m => m.Row.CategorySource == CategorySource.Rule)
+            .Select(m => m.RuleId)
+            .ToList();
 
         // Balances for synced accounts come straight from the API and are never derived from the
         // register — the lookback window isn't guaranteed to cover full history, so summing
@@ -289,6 +318,7 @@ public sealed class SimpleFinSyncService(
             Inserted = newRows.Count,
             Updated = updated,
             AutoCategorized = appliedRuleIds.Count,
+            ScheduledMatched = scheduledMatched,
             SkippedBeforeCutoff = skipped,
             ProtectedByUserEdit = protectedCount,
             Balance = account.CurrentBalance,

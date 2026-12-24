@@ -42,6 +42,8 @@ public class AccountService(IDbContextFactory<CountinghouseContext> factory)
         account.OpeningBalance = edited.OpeningBalance;
         account.OpeningBalanceDate = edited.OpeningBalanceDate;
         account.IsClosed = edited.IsClosed;
+        account.FeedDeductsScheduledOverride = edited.FeedDeductsScheduledOverride;
+        account.MinimumBalance = edited.MinimumBalance;
         await db.SaveChangesAsync();
         await BalanceCalculator.RecalculateAsync(db, account.Id);
     }

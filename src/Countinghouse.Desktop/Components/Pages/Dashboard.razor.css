@@ -68,6 +68,11 @@
         color: var(--red);
     }
 
+.projected {
+    color: var(--ink-soft);
+    font-size: 0.8125rem;
+}
+
 .in-sync {
     color: var(--green);
     font-size: 0.875rem;
