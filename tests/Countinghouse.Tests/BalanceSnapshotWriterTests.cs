@@ -157,6 +157,102 @@ public class BalanceSnapshotWriterTests : IDisposable
         Assert.Equal(-248500m, snapshot.Balance);
     }
 
+    private static DateOnly DaysAgo(int days) => DateOnly.FromDateTime(DateTime.Today).AddDays(-days);
+
+    private async Task SeedSnapshotsAsync(int accountId, params (int DaysAgo, decimal Balance)[] rows)
+    {
+        await using var db = _db.CreateDbContext();
+        foreach (var (days, balance) in rows)
+            db.AccountBalanceSnapshots.Add(new AccountBalanceSnapshot
+            {
+                AccountId = accountId, AsOfDate = DaysAgo(days), Balance = balance,
+            });
+        await db.SaveChangesAsync();
+    }
+
+    private async Task<List<(DateOnly, decimal)>> SnapshotFiguresAsync(int accountId) =>
+        (await SnapshotsAsync(accountId)).Select(s => (s.AsOfDate, s.Balance)).ToList();
+
+    [Fact]
+    public async Task BackdatedUpdate_CorrectsSnapshotsFromThatDateOnly()
+    {
+        var account = await CreateAccountAsync(type: AccountType.Investment, name: "Stock plan");
+        await SeedSnapshotsAsync(account.Id, (90, 1000m), (30, 1000m));
+
+        await _accounts.UpdateBalanceAsync(account.Id, 1500m, DaysAgo(60));
+
+        Assert.Equal(
+            [(DaysAgo(90), 1000m), (DaysAgo(60), 1500m), (DaysAgo(30), 1500m), (DaysAgo(0), 1500m)],
+            await SnapshotFiguresAsync(account.Id));
+    }
+
+    [Fact]
+    public async Task BackdatedUpdate_KeepsLaterActivityOnTop()
+    {
+        var account = await CreateAccountAsync();
+        await SeedSnapshotsAsync(account.Id, (90, 1000m));
+        await _transactions.AddTransactionAsync(new Transaction
+        {
+            AccountId = account.Id, Amount = 100m, PostedDate = DaysAgo(30),
+            Payee = "Deposit", Source = TransactionSource.Manual,
+        });
+
+        await _accounts.UpdateBalanceAsync(account.Id, 1500m, DaysAgo(60));
+
+        Assert.Equal(1600m, (await _accounts.GetAccountAsync(account.Id))!.CurrentBalance);
+        Assert.Equal(
+            [(DaysAgo(90), 1000m), (DaysAgo(60), 1500m), (DaysAgo(0), 1600m)],
+            await SnapshotFiguresAsync(account.Id));
+    }
+
+    [Fact]
+    public async Task BackdatedUpdate_EnteredOutOfOrder_LeavesTheLaterFigureAlone()
+    {
+        var account = await CreateAccountAsync();
+        await SeedSnapshotsAsync(account.Id, (90, 1000m));
+
+        await _accounts.UpdateBalanceAsync(account.Id, 2000m, DaysAgo(30));
+        await _accounts.UpdateBalanceAsync(account.Id, 1500m, DaysAgo(60));
+
+        Assert.Equal(2000m, (await _accounts.GetAccountAsync(account.Id))!.CurrentBalance);
+        Assert.Equal(
+            [(DaysAgo(90), 1000m), (DaysAgo(60), 1500m), (DaysAgo(30), 2000m), (DaysAgo(0), 2000m)],
+            await SnapshotFiguresAsync(account.Id));
+    }
+
+    [Fact]
+    public async Task BackdatedUpdate_BeforeAnySnapshot_DoesNotExtendTheChart()
+    {
+        var other = await CreateAccountAsync(name: "Other");
+        await SeedSnapshotsAsync(other.Id, (30, 1000m));
+        var account = await CreateAccountAsync(name: "Stock plan");
+
+        await _accounts.UpdateBalanceAsync(account.Id, 1500m, DaysAgo(60));
+
+        Assert.Equal(
+            [(DaysAgo(30), 1500m), (DaysAgo(0), 1500m)],
+            await SnapshotFiguresAsync(account.Id));
+    }
+
+    [Fact]
+    public async Task BackdatedUpdate_OnSyncedAccount_LeavesSnapshotsAlone()
+    {
+        var account = await CreateAccountAsync();
+        await SeedSnapshotsAsync(account.Id, (90, 1000m), (30, 1000m));
+        await using (var db = _db.CreateDbContext())
+        {
+            var connection = new SimpleFinConnection { InstitutionLabel = "Test Bank", EncryptedAccessUrl = "x" };
+            db.SimpleFinConnections.Add(connection);
+            (await db.Accounts.FirstAsync(a => a.Id == account.Id)).SimpleFinConnection = connection;
+            await db.SaveChangesAsync();
+        }
+
+        await _accounts.UpdateBalanceAsync(account.Id, 1500m, DaysAgo(60));
+
+        Assert.Equal(
+            [(DaysAgo(90), 1000m), (DaysAgo(30), 1000m)], await SnapshotFiguresAsync(account.Id));
+    }
+
     // Synced accounts take BalanceCalculator's early return, so editing their rows must not write
     // a snapshot — their balance comes from the API and hasn't moved.
     [Fact]

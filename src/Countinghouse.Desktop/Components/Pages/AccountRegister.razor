@@ -162,6 +162,10 @@ else
                     <p class="text-muted small mb-2">
                         Posts a "Balance Adjustment" transaction for the difference — useful for the mortgage
                         or fixing drift, not for regular activity.
+                        @if (!account.IsSynced)
+                        {
+                            <text>For a past date, enter the balance on that date; anything dated later still counts on top.</text>
+                        }
                     </p>
                     <div class="row g-2 align-items-end">
                         <div class="col-auto">
