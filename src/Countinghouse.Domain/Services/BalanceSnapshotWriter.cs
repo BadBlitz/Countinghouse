@@ -50,6 +50,37 @@ public static class BalanceSnapshotWriter
         await db.SaveChangesAsync(cancellationToken);
     }
 
+    // Backdated balance update on a manual account: every snapshot from that date on was taken
+    // before the figure was known, so each is recomputed from the register, and the date itself
+    // gets a row. The net worth chart starts at the oldest snapshot of any account, so that row is
+    // never dated earlier than that; one alone would add months with every other account missing.
+    public static async Task RewriteFromRegisterAsync(
+        CountinghouseContext db, Account account, DateOnly from,
+        CancellationToken cancellationToken = default)
+    {
+        var chartStart = await db.AccountBalanceSnapshots
+            .MinAsync(s => (DateOnly?)s.AsOfDate, cancellationToken);
+        if (chartStart is null)
+            return;
+        if (from < chartStart)
+            from = chartStart.Value;
+
+        var snapshots = await db.AccountBalanceSnapshots
+            .Where(s => s.AccountId == account.Id && s.AsOfDate >= from)
+            .ToListAsync(cancellationToken);
+        if (snapshots.All(s => s.AsOfDate != from))
+        {
+            var added = new AccountBalanceSnapshot { AccountId = account.Id, AsOfDate = from };
+            db.AccountBalanceSnapshots.Add(added);
+            snapshots.Add(added);
+        }
+
+        foreach (var snapshot in snapshots)
+            snapshot.Balance = await BalanceCalculator.RegisterBalanceAsync(db, account, snapshot.AsOfDate);
+
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
     // Startup path. Closed accounts are skipped: they contribute nothing to net worth and would
     // otherwise accrue a row a day forever at a balance that can no longer change.
     public static async Task<int> RecordAllAsync(

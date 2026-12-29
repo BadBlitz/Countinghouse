@@ -177,7 +177,13 @@ for good. That's why there are three write points:
   no other history.
 - Startup, so a day with no edits and no sync is still recorded.
 
-The row is dated from `Account.BalanceAsOf`, the bank's own timestamp, not today, so a feed that
+A balance update with a past "as of" date on a manual account also rewrites that account's snapshots
+from that date on, from the register (`RewriteFromRegisterAsync`). The entered figure is the balance
+on that date, so later rows count on top, and a later balance update keeps its own figure (its
+adjustment absorbs the difference). It never adds a snapshot older than the oldest one of any
+account, which would stretch the net-worth chart into months where other accounts are missing.
+
+Otherwise the row is dated from `Account.BalanceAsOf`, the bank's own timestamp, not today, so a feed that
 hasn't refreshed isn't filed under the wrong day.
 
 ## Scheduled transactions
