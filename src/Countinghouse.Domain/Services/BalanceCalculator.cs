@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Countinghouse.Domain.Data;
+using Countinghouse.Domain.Entities;
 
 namespace Countinghouse.Domain.Services;
 
@@ -29,5 +30,16 @@ public static class BalanceCalculator
         // place a snapshot has to be taken to cover all of them. Synced accounts returned above
         // and are snapshotted by the sync itself, which is the only thing that moves their balance.
         await BalanceSnapshotWriter.RecordAsync(db, account);
+    }
+
+    // What a manual account's register says the balance was at the end of a given day.
+    public static async Task<decimal> RegisterBalanceAsync(
+        CountinghouseContext db, Account account, DateOnly asOf)
+    {
+        var amounts = await db.Transactions
+            .Where(t => t.AccountId == account.Id && t.PostedDate <= asOf)
+            .Select(t => t.Amount)
+            .ToListAsync();
+        return account.OpeningBalance + amounts.Sum();
     }
 }

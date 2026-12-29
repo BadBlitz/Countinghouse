@@ -63,14 +63,38 @@ public class AccountService(IDbContextFactory<CountinghouseContext> factory)
 
     // Snapshot-update model for manual accounts (e.g. the mortgage): posts an adjusting
     // transaction for the difference rather than tracking amortization line items.
+    //
+    // A past asOf means "it was worth this on that date", as on a statement that arrives late. The
+    // difference is then measured against the register at that date, later activity still counts on
+    // top, and the snapshots from that date on are rewritten so the net worth report agrees.
     public async Task UpdateBalanceAsync(int accountId, decimal newBalance, DateOnly asOf)
     {
         await using var db = await factory.CreateDbContextAsync();
         var account = await db.Accounts.FirstAsync(a => a.Id == accountId);
-        var difference = newBalance - account.CurrentBalance;
+        var backdated = account.SimpleFinConnectionId is null
+            && asOf < DateOnly.FromDateTime(DateTime.Today);
+        var balanceBefore = backdated
+            ? await BalanceCalculator.RegisterBalanceAsync(db, account, asOf)
+            : account.CurrentBalance;
+        var difference = newBalance - balanceBefore;
         if (difference != 0m)
         {
             var category = await GetOrCreateAdjustmentCategoryAsync(db);
+
+            // A later balance update already fixed the balance on its own date. Entering an older
+            // statement after it must not move that figure, so the later adjustment gives up what
+            // this one adds. A reconciled row is left alone: its statement is closed.
+            if (backdated)
+            {
+                var nextUpdate = await db.Transactions
+                    .Where(t => t.AccountId == accountId && t.CategoryId == category.Id
+                        && t.PostedDate > asOf && t.ClearedStatus != ClearedStatus.Reconciled)
+                    .OrderBy(t => t.PostedDate).ThenBy(t => t.Id)
+                    .FirstOrDefaultAsync();
+                if (nextUpdate is not null)
+                    nextUpdate.Amount -= difference;
+            }
+
             db.Transactions.Add(new Transaction
             {
                 AccountId = accountId,
@@ -84,6 +108,8 @@ public class AccountService(IDbContextFactory<CountinghouseContext> factory)
             });
             await db.SaveChangesAsync();
         }
+        if (backdated)
+            await BalanceSnapshotWriter.RewriteFromRegisterAsync(db, account, asOf);
         await BalanceCalculator.RecalculateAsync(db, accountId);
     }
 
