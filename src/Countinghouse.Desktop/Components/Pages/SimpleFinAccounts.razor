@@ -1,0 +1,121 @@
+@page "/settings/simplefin/accounts/{ConnectionId:int}"
+@inject SimpleFinConnectionService Connections
+@inject AccountService AccountService
+
+<PageTitle>Choose accounts - Countinghouse</PageTitle>
+
+<h1>Choose accounts</h1>
+<p>
+    Pick the account here that each SimpleFIN account feeds.
+    <a href="settings/simplefin">Back to SimpleFIN</a>
+</p>
+
+@if (error is not null)
+{
+    <div class="alert alert-danger">@error</div>
+}
+
+@if (rows is null)
+{
+    <p><em>Asking SimpleFIN for its accounts. This can take a few minutes...</em></p>
+}
+else if (rows.Count == 0)
+{
+    <p class="text-muted">SimpleFIN returned no accounts.</p>
+}
+else
+{
+    <table class="table table-sm align-middle">
+        <thead>
+            <tr>
+                <th>SimpleFIN account</th>
+                <th>Institution</th>
+                <th class="text-end">Balance</th>
+                <th>Account here</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var row in rows)
+            {
+                var mapped = MappedTo(row.RemoteId);
+                <tr @key="row.RemoteId">
+                    @if (row.Remote is { } remote)
+                    {
+                        <td>@remote.Name</td>
+                        <td>@remote.Institution</td>
+                        <td class="text-end @Ink.For(remote.Balance)">@remote.Balance.ToString("C")</td>
+                    }
+                    else
+                    {
+                        <td colspan="3" class="text-muted">Not in SimpleFIN's list right now</td>
+                    }
+                    <td>
+                        <select class="form-select form-select-sm" aria-label="Account here" disabled="@busy"
+                                value="@(mapped?.Id.ToString() ?? "")"
+                                @onchange="e => MapAsync(row.RemoteId, e.Value?.ToString())">
+                            <option value="">Don't sync</option>
+                            @foreach (var account in localAccounts)
+                            {
+                                <option value="@account.Id" selected="@(mapped?.Id == account.Id)">@account.Name</option>
+                            }
+                        </select>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private sealed record Row(string RemoteId, RemoteAccountOption? Remote);
+
+    [Parameter] public int ConnectionId { get; set; }
+
+    private List<Account> localAccounts = [];
+    private List<Row>? rows;
+    private string? error;
+    private bool busy;
+
+    protected override async Task OnInitializedAsync()
+    {
+        localAccounts = await AccountService.GetAccountsAsync(includeClosed: true);
+        (var remote, error, _) = await Connections.GetRemoteAccountsAsync(ConnectionId);
+
+        // An account already chosen is listed even when SimpleFIN doesn't return it (or can't be
+        // asked), or there would be no way to stop syncing it.
+        var missing = localAccounts
+            .Where(a => a.SimpleFinConnectionId == ConnectionId && a.SimpleFinAccountId is not null
+                        && remote.All(r => r.Id != a.SimpleFinAccountId))
+            .Select(a => new Row(a.SimpleFinAccountId!, null));
+        rows = remote.Select(r => new Row(r.Id, r)).Concat(missing).ToList();
+    }
+
+    private Account? MappedTo(string remoteId) => localAccounts.FirstOrDefault(
+        a => a.SimpleFinConnectionId == ConnectionId && a.SimpleFinAccountId == remoteId);
+
+    private async Task MapAsync(string remoteId, string? localAccountId)
+    {
+        error = null;
+        busy = true;
+        try
+        {
+            var current = MappedTo(remoteId);
+            if (int.TryParse(localAccountId, out var accountId))
+            {
+                // The remote account can feed one local account, so the old choice goes first.
+                if (current is not null && current.Id != accountId)
+                    await Connections.UnmapAccountAsync(current.Id);
+                error = await Connections.MapAccountAsync(accountId, ConnectionId, remoteId);
+            }
+            else if (current is not null)
+            {
+                await Connections.UnmapAccountAsync(current.Id);
+            }
+            localAccounts = await AccountService.GetAccountsAsync(includeClosed: true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

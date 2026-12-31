@@ -257,15 +257,25 @@ movements summed give uninvested cash, not value. The user guide is `Docs/Import
 
 `SimpleFinClient` handles HTTP and token claims, `SyncCutoffCalculator` decides what not to
 re-import, `SimpleFinSyncService` does the upsert, and `SimpleFinConnectionService` handles
-credentials and account mapping. The UI is at `/settings/simplefin`.
+credentials and account mapping. The UI is at `/settings/simplefin` (the token and Sync now only);
+matching remote accounts to local ones is at `/settings/simplefin/accounts/{id}`.
 
 - **The Access URL carries credentials inline**, and `HttpClient` ignores URL userinfo, so the Basic
   auth header is built by hand (`SimpleFinAccessUrl`). Sent as-is, the request gets a bare 403.
+- **A 307 back to the same URL means "not ready yet", not an error.** The Bridge answers that way
+  while it collects data from the banks. `HttpClient`'s own redirect handling drops the
+  Authorization header, which turns it into a 403 that looks like a revoked token. So the client
+  must run on `SimpleFinClient.CreateHandler()` (redirects off) and repeats the request itself, with
+  the credentials, a few widening waits and a time limit. It never follows a redirect to another
+  server. Running out of repeats is `NotReady`, which must never ask for a new token.
+- **The page is built for one connection**, because one token covers every institution. A new token
+  replaces the old one in place and keeps the mappings. Removing a token keeps them too; only a
+  connection no account uses is deleted.
 - **Claiming a setup token is single-use.** `ClaimAsync` stores the connection before anything
   else can fail.
 - **Access URLs are encrypted with Data Protection.** The key ring is DPAPI-bound to the Windows
   user, so a database restored elsewhere can't decrypt them. `TryUnprotect` returns false rather
-  than throwing, and the UI asks the user to re-link.
+  than throwing, and the UI asks for a new setup token.
 - **Never auto-create accounts.** An unmapped remote account is reported, not guessed at.
 
 ### Cutoffs: where data silently goes missing

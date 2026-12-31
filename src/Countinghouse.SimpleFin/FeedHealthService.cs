@@ -217,7 +217,7 @@ public class FeedHealthService(IDbContextFactory<CountinghouseContext> factory)
             {
                 Status = FeedHealthStatus.SyncFailing,
                 Note = $"The last sync reported {connection.LastSyncStatus}. "
-                       + (connection.LastSyncErrorMessage ?? "Re-link the institution and sync again."),
+                       + (connection.LastSyncErrorMessage ?? "Replace the SimpleFIN token and sync again."),
             };
         }
 

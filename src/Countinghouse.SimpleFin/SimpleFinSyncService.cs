@@ -72,8 +72,34 @@ public sealed class SimpleFinSyncService(
     SimpleFinClient client,
     IAccessUrlProtector protector)
 {
+    // A sync can wait minutes for SimpleFIN, long enough to leave the page and come back to a
+    // fresh "Sync now" button. Two at once would collide over the same new rows.
+    private readonly SemaphoreSlim _running = new(1, 1);
+
     public async Task<ConnectionSyncResult> SyncConnectionAsync(
         int connectionId, CancellationToken cancellationToken = default)
+    {
+        if (!await _running.WaitAsync(0, cancellationToken))
+        {
+            return new ConnectionSyncResult
+            {
+                ConnectionId = connectionId,
+                InstitutionLabel = "",
+                FailureMessage = "A sync is already running. It can take a few minutes.",
+            };
+        }
+
+        try
+        {
+            return await RunSyncAsync(connectionId, cancellationToken);
+        }
+        finally
+        {
+            _running.Release();
+        }
+    }
+
+    private async Task<ConnectionSyncResult> RunSyncAsync(int connectionId, CancellationToken cancellationToken)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
@@ -89,11 +115,17 @@ public sealed class SimpleFinSyncService(
             };
         }
 
+        if (connection.EncryptedAccessUrl.Length == 0)
+        {
+            return await RecordFailureAsync(
+                db, connection, SimpleFinConnectionService.NoTokenMessage, requiresRelink: true, cancellationToken);
+        }
+
         if (!protector.TryUnprotect(connection.EncryptedAccessUrl, out var accessUrl))
         {
             return await RecordFailureAsync(db, connection,
-                "The saved credentials for this institution can't be read — this usually means the " +
-                "database was restored onto a different Windows account. Re-link the institution to fix it.",
+                "The saved SimpleFIN token can't be read — this usually means the database was " +
+                "restored onto a different Windows account. Replace it with a new setup token.",
                 requiresRelink: true, cancellationToken);
         }
 

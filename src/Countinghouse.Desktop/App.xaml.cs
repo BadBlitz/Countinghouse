@@ -74,8 +74,9 @@ public partial class App : Application
         services.AddScoped<DatabaseBackupService>();
 
         services.AddSingleton<IAccessUrlProtector, DataProtectionAccessUrlProtector>();
-        // A bank that stops responding mid-request shouldn't leave the page spinning indefinitely.
-        services.AddHttpClient<SimpleFinClient>(http => http.Timeout = TimeSpan.FromSeconds(60));
+        // A server that stops responding mid-request shouldn't leave the page spinning indefinitely.
+        services.AddHttpClient<SimpleFinClient>(http => http.Timeout = SimpleFinClient.RequestTimeout)
+            .ConfigurePrimaryHttpMessageHandler(SimpleFinClient.CreateHandler);
         services.AddScoped<SimpleFinConnectionService>();
         services.AddScoped<SimpleFinSyncService>();
         services.AddScoped<BalanceCheckService>();

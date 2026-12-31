@@ -17,6 +17,10 @@ public sealed class StubHttpMessageHandler(
     public IReadOnlyList<HttpRequestMessage> Requests => _requests;
     public HttpRequestMessage LastRequest => _requests[^1];
 
+    // Decides the answer per request (counted from 1) where one canned response isn't enough.
+    // Returning null falls back to the canned one.
+    public Func<int, HttpResponseMessage?>? Respond { get; init; }
+
     // Set to throw a transport-level failure instead of returning a response.
     public Exception? ThrowOnSend { get; init; }
 
@@ -27,6 +31,9 @@ public sealed class StubHttpMessageHandler(
 
         if (ThrowOnSend is not null)
             return Task.FromException<HttpResponseMessage>(ThrowOnSend);
+
+        if (Respond?.Invoke(_requests.Count) is { } answer)
+            return Task.FromResult(answer);
 
         return Task.FromResult(new HttpResponseMessage(statusCode)
         {

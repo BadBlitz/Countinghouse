@@ -13,7 +13,8 @@ public sealed record ConnectionSummary(
     int MappedAccountCount,
     DateTime? LastSyncAt,
     string? LastSyncStatus,
-    string? LastSyncErrorMessage)
+    string? LastSyncErrorMessage,
+    bool HasToken)
 {
     public bool NeedsRelink => LastSyncStatus == "NeedsRelink";
 }
@@ -26,6 +27,8 @@ public sealed class SimpleFinConnectionService(
     SimpleFinClient client,
     IAccessUrlProtector protector)
 {
+    internal const string NoTokenMessage = "The SimpleFIN token was removed. Add a new setup token to sync again.";
+
     public async Task<List<ConnectionSummary>> GetConnectionsAsync(CancellationToken cancellationToken = default)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
@@ -36,7 +39,8 @@ public sealed class SimpleFinConnectionService(
                 c.Accounts.Count,
                 c.LastSyncAt,
                 c.LastSyncStatus,
-                c.LastSyncErrorMessage))
+                c.LastSyncErrorMessage,
+                c.EncryptedAccessUrl != ""))
             .ToListAsync(cancellationToken);
     }
 
@@ -101,6 +105,34 @@ public sealed class SimpleFinConnectionService(
         return null;
     }
 
+    // Forgets the stored credential.
+    //
+    // Accounts that sync through it keep their mapping, history and last balance, so a new token
+    // picks up where this one stopped. Unmapping them instead would turn each into a manual
+    // account and derive its balance from its register, which for an investment account is empty.
+    // The connection is marked as needing a token so their feed doesn't go on reading as healthy.
+    // A connection no account uses has nothing worth keeping and is deleted outright.
+    public async Task RemoveTokenAsync(int connectionId, CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var connection = await db.SimpleFinConnections.FirstOrDefaultAsync(
+            c => c.Id == connectionId, cancellationToken);
+        if (connection is null)
+            return;
+
+        if (await db.Accounts.AnyAsync(a => a.SimpleFinConnectionId == connectionId, cancellationToken))
+        {
+            connection.EncryptedAccessUrl = "";
+            connection.LastSyncStatus = "NeedsRelink";
+            connection.LastSyncErrorMessage = NoTokenMessage;
+        }
+        else
+        {
+            db.SimpleFinConnections.Remove(connection);
+        }
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
     // The remote account list for the mapping screen. Whatever the API returns is what gets
     // shown — no attempt to match it against a planned account list, because the remote names,
     // count, and grouping aren't knowable in advance.
@@ -113,10 +145,13 @@ public sealed class SimpleFinConnectionService(
         if (connection is null)
             return ([], "That connection no longer exists.", false);
 
+        if (connection.EncryptedAccessUrl.Length == 0)
+            return ([], NoTokenMessage, true);
+
         if (!protector.TryUnprotect(connection.EncryptedAccessUrl, out var accessUrl))
         {
             return ([],
-                "The saved credentials for this institution can't be read. Re-link it to continue.",
+                "The saved SimpleFIN token can't be read. Replace it with a new setup token to continue.",
                 true);
         }
 
