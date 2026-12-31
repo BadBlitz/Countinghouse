@@ -38,6 +38,11 @@
     <div class="alert alert-danger py-1">@error</div>
 }
 
+@if (notice is not null)
+{
+    <div class="alert alert-success py-1">@notice</div>
+}
+
 @if (categories is null)
 {
     <p><em>Loading...</em></p>
@@ -48,12 +53,44 @@ else if (categories.Count == 0)
 }
 else
 {
-    <table class="table table-sm table-hover align-middle" style="max-width: 45rem;">
+    @if (unused.Count > 0 && !showUnused)
+    {
+        <button class="btn btn-sm btn-outline-secondary mb-3" @onclick="ShowUnused">
+            Remove unused (@unused.Count)
+        </button>
+    }
+    else if (showUnused)
+    {
+        <div class="alert alert-warning" style="max-width: 50rem;">
+            <p>
+                Nothing uses these categories. Untick any you want to keep; a category also stays if
+                one of its subcategories does.
+            </p>
+            <div class="mb-3" style="column-width: 14rem;">
+                @foreach (var category in unused)
+                {
+                    <div class="form-check" @key="category.Id">
+                        <input class="form-check-input" type="checkbox" id="unused-@category.Id"
+                               checked="@removeIds.Contains(category.Id)"
+                               @onchange="e => ToggleRemove(category.Id, e.Value is true)" />
+                        <label class="form-check-label" for="unused-@category.Id">@category.FullName</label>
+                    </div>
+                }
+            </div>
+            <button class="btn btn-sm btn-danger" disabled="@(removeIds.Count == 0)" @onclick="RemoveUnusedAsync">
+                Remove @removeIds.Count
+            </button>
+            <button class="btn btn-sm btn-outline-secondary" @onclick="() => showUnused = false">Cancel</button>
+        </div>
+    }
+
+    <table class="table table-sm table-hover align-middle" style="max-width: 50rem;">
         <thead>
             <tr>
                 <th>Name</th>
                 <th style="width: 8rem;">Type</th>
-                <th style="width: 9rem;"></th>
+                <th class="text-end" style="width: 7rem;">Transactions</th>
+                <th style="width: 14rem;"></th>
             </tr>
         </thead>
         <tbody>
@@ -72,6 +109,7 @@ else
                                 <option value="@CategoryType.Transfer">Transfer</option>
                             </select>
                         </td>
+                        <td class="text-end">@UsageOf(category).Transactions</td>
                         <td class="text-nowrap">
                             <button class="btn btn-sm btn-primary" @onclick="SaveEditAsync">Save</button>
                             <button class="btn btn-sm btn-outline-secondary" @onclick="() => editModel = null">Cancel</button>
@@ -83,8 +121,12 @@ else
                     <tr>
                         <td class="@(category.ParentCategoryId is not null ? "ps-4" : "")">@category.Name</td>
                         <td>@category.CategoryType</td>
+                        <td class="text-end">@UsageOf(category).Transactions</td>
                         <td class="text-nowrap">
                             <button class="btn btn-sm btn-outline-secondary" @onclick="() => BeginEdit(category)">Edit</button>
+                            <button class="btn btn-sm btn-outline-secondary" disabled="@HasSubcategories(category)"
+                                    title="@(HasSubcategories(category) ? "Merge or delete its subcategories first" : null)"
+                                    @onclick="() => BeginMerge(category)">Merge</button>
                             @if (deleteConfirmId == category.Id)
                             {
                                 <button class="btn btn-sm btn-danger" @onclick="() => DeleteAsync(category.Id)">Confirm</button>
@@ -96,12 +138,38 @@ else
                         </td>
                     </tr>
                 }
+                @if (mergeId == category.Id)
+                {
+                    <tr>
+                        <td colspan="4">
+                            <div class="alert alert-warning mb-0">
+                                <label class="form-label" for="merge-target">Merge @category.FullName into</label>
+                                <select id="merge-target" class="form-select form-select-sm mb-2" @bind="mergeTargetId">
+                                    <option value="">Choose a category</option>
+                                    @foreach (var target in categories.Where(c => c.Id != category.Id).OrderBy(c => c.FullName))
+                                    {
+                                        <option value="@target.Id">@target.FullName</option>
+                                    }
+                                </select>
+                                <p class="mb-2">
+                                    @MergeSummary(category) This can't be undone, so
+                                    <a href="settings/backup">back up</a> first.
+                                </p>
+                                <button class="btn btn-sm btn-primary" disabled="@(mergeTargetId is null)"
+                                        @onclick="() => MergeAsync(category)">
+                                    Merge
+                                </button>
+                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => mergeId = null">Cancel</button>
+                            </div>
+                        </td>
+                    </tr>
+                }
             }
         </tbody>
     </table>
     <p class="text-muted small">
-        Deleting a category leaves its transactions uncategorized. Categories with subcategories
-        can't be deleted until the subcategories are removed.
+        Merging moves a category's transactions, rules and scheduled payments to another one.
+        Deleting leaves its transactions uncategorized. Either way, its subcategories have to go first.
     </p>
 }
 
@@ -113,6 +181,15 @@ else
     private CategoryType newType = CategoryType.Expense;
     private int? newParentId;
     private string? error;
+    private string? notice;
+
+    private Dictionary<int, CategoryUsage> usage = [];
+    private int? mergeId;
+    private int? mergeTargetId;
+
+    private List<Category> unused = [];
+    private readonly HashSet<int> removeIds = [];
+    private bool showUnused;
 
     private IEnumerable<Category> TopLevel =>
         categories?.Where(c => c.ParentCategoryId is null) ?? [];
@@ -121,9 +198,86 @@ else
 
     private async Task RefreshAsync()
     {
+        usage = await CategoryService.GetUsageAsync();
         categories = await CategoryService.GetCategoriesAsync();
+        unused = CategoryService.FindUnused(categories, usage).OrderBy(c => c.FullName).ToList();
         editModel = null;
         deleteConfirmId = null;
+        mergeId = null;
+        showUnused = false;
+    }
+
+    private CategoryUsage UsageOf(Category category) => usage.GetValueOrDefault(category.Id, CategoryUsage.None);
+
+    private bool HasSubcategories(Category category) =>
+        categories?.Any(c => c.ParentCategoryId == category.Id) ?? false;
+
+    private void BeginMerge(Category category)
+    {
+        editModel = null;
+        deleteConfirmId = null;
+        error = notice = null;
+        mergeId = category.Id;
+        mergeTargetId = null;
+    }
+
+    private string MergeSummary(Category source)
+    {
+        var used = UsageOf(source);
+        var parts = new List<string> { Count(used.Transactions, "transaction") };
+        if (used.Rules > 0)
+            parts.Add(Count(used.Rules, "rule"));
+        if (used.Scheduled > 0)
+            parts.Add(Count(used.Scheduled, "scheduled payment"));
+        var summary = $"Moves {string.Join(", ", parts)}.";
+
+        // Only a transfer is left out of the spending report, so only that boundary changes it.
+        var target = categories?.FirstOrDefault(c => c.Id == mergeTargetId);
+        if (target is not null && (source.CategoryType == CategoryType.Transfer) != (target.CategoryType == CategoryType.Transfer))
+        {
+            summary += target.CategoryType == CategoryType.Transfer
+                ? " They'll stop counting in the spending report, past months included."
+                : " They'll start counting in the spending report, past months included.";
+        }
+        return summary;
+    }
+
+    private static string Count(int count, string noun) => $"{count:N0} {noun}{(count == 1 ? "" : "s")}";
+
+    private async Task MergeAsync(Category source)
+    {
+        if (mergeTargetId is not { } targetId)
+            return;
+        var target = categories!.First(c => c.Id == targetId);
+        notice = null;
+        error = await CategoryService.MergeAsync(source.Id, targetId);
+        if (error is not null)
+            return;
+        notice = $"Merged {source.FullName} into {target.FullName}.";
+        await RefreshAsync();
+    }
+
+    private void ShowUnused()
+    {
+        error = notice = null;
+        removeIds.Clear();
+        removeIds.UnionWith(unused.Select(c => c.Id));
+        showUnused = true;
+    }
+
+    private void ToggleRemove(int id, bool remove)
+    {
+        if (remove)
+            removeIds.Add(id);
+        else
+            removeIds.Remove(id);
+    }
+
+    private async Task RemoveUnusedAsync()
+    {
+        var removed = await CategoryService.RemoveUnusedAsync(removeIds);
+        notice = $"Removed {removed} unused {(removed == 1 ? "category" : "categories")}.";
+        await RefreshAsync();
     }
 
     private async Task AddAsync()
@@ -140,7 +294,8 @@ else
     private void BeginEdit(Category category)
     {
         deleteConfirmId = null;
-        error = null;
+        mergeId = null;
+        error = notice = null;
         editModel = new Category
         {
             Id = category.Id,

@@ -411,7 +411,11 @@ sync, and refuses clearly when the account isn't eligible.
 
 - One level of nesting. Names are unique per parent; `FullName` renders `Parent:Child`.
 - "Balance Adjustment" (`AccountService.AdjustmentCategoryName`) is a `Transfer` singleton,
-  created on first use.
+  created on first use. It can't be merged away or removed as unused.
+- **Merging moves everything that points at a category** (transactions, rules, scheduled entries,
+  series), then deletes it. `CategorySource` is left alone, so a guess stays a guess. A new foreign
+  key to `Category` has to be added to `MergeAsync` and `GetUsageAsync`, or merging loses it and
+  "Remove unused" deletes a category that's in use.
 - **SimpleFIN sends no categories**, so `CategoryRule` fills them in. Rules fill blanks and
   replace history guesses (a rule written after a guess still wins), but never overwrite any
   other category.
