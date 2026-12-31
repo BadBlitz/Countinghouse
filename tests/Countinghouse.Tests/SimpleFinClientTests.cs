@@ -292,6 +292,127 @@ public class SimpleFinClientTests
     }
 
     [Fact]
+    public async Task ForbiddenReportsTheReasonTheServerGave()
+    {
+        var client = new SimpleFinClient(StubHttpMessageHandler.Client(
+            HttpStatusCode.Forbidden, """{"errors":["Forbidden by policy"],"accounts":[]}"""));
+
+        var ex = await Assert.ThrowsAsync<SimpleFinException>(() => client.GetAccountsAsync(AccessUrl));
+
+        Assert.Contains("Forbidden by policy", ex.Message);
+    }
+
+    // ---- Redirects --------------------------------------------------------------------
+
+    private static HttpResponseMessage Redirect(string location) => new(HttpStatusCode.TemporaryRedirect)
+    {
+        Headers = { Location = new Uri(location, UriKind.RelativeOrAbsolute) },
+        Content = new StringContent(
+            """{"errors":[],"accounts":[],"x-api-message":["Response not ready yet."]}"""),
+    };
+
+    private const string SameRequest = "/simplefin/accounts?balances-only=1";
+
+    [Fact]
+    public async Task ANotReadyAnswerIsAskedAgainWithTheCredentials()
+    {
+        var handler = new StubHttpMessageHandler(HttpStatusCode.OK, Fixture("simplefin-accounts.json"))
+        {
+            Respond = n => n <= 2 ? Redirect(SameRequest) : null,
+        };
+        var waits = new List<TimeSpan>();
+        var client = new SimpleFinClient(new HttpClient(handler))
+        {
+            Delay = (wait, _) => { waits.Add(wait); return Task.CompletedTask; },
+        };
+
+        var set = await client.GetAccountsAsync(AccessUrl, balancesOnly: true);
+
+        Assert.NotEmpty(set.Accounts);
+        Assert.Equal(3, handler.Requests.Count);
+        // Dropping the header on a repeat is what turns "not ready" into a false 403.
+        Assert.All(handler.Requests, r => Assert.Equal("Basic", r.Headers.Authorization?.Scheme));
+        Assert.Equal(2, waits.Count);
+        Assert.True(waits[1] > waits[0]);
+    }
+
+    [Fact]
+    public async Task AnAnswerThatIsNeverReadyDoesNotBlameTheToken()
+    {
+        var handler = new StubHttpMessageHandler(HttpStatusCode.OK, "{}") { Respond = _ => Redirect(SameRequest) };
+        var client = new SimpleFinClient(new HttpClient(handler)) { Delay = (_, _) => Task.CompletedTask };
+
+        var ex = await Assert.ThrowsAsync<SimpleFinException>(
+            () => client.GetAccountsAsync(AccessUrl, balancesOnly: true));
+
+        Assert.Equal(SimpleFinFailure.NotReady, ex.Failure);
+        Assert.False(ex.RequiresRelink);
+        Assert.Equal(SimpleFinClient.PollDelaysSeconds.Length + 1, handler.Requests.Count);
+    }
+
+    private sealed class ManualClock : TimeProvider
+    {
+        public long Now { get; set; }
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Now;
+    }
+
+    [Fact]
+    public async Task SlowNotReadyAnswersStopAtTheTimeLimit()
+    {
+        var clock = new ManualClock();
+        var handler = new StubHttpMessageHandler(HttpStatusCode.OK, "{}")
+        {
+            // The server holds every request until the whole allowance is gone.
+            Respond = _ => { clock.Now += SimpleFinClient.MaxPollTime.Ticks; return Redirect(SameRequest); },
+        };
+        var client = new SimpleFinClient(new HttpClient(handler))
+        {
+            Delay = (_, _) => Task.CompletedTask, Clock = clock,
+        };
+
+        var ex = await Assert.ThrowsAsync<SimpleFinException>(
+            () => client.GetAccountsAsync(AccessUrl, balancesOnly: true));
+
+        Assert.Equal(SimpleFinFailure.NotReady, ex.Failure);
+        Assert.Single(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("https://elsewhere.example/simplefin/accounts")]
+    [InlineData("http://beta-bridge.simplefin.org/simplefin/accounts")]
+    public async Task CredentialsAreNeverSentToADifferentServer(string location)
+    {
+        var handler = new StubHttpMessageHandler(HttpStatusCode.OK, "{}") { Respond = _ => Redirect(location) };
+        var client = new SimpleFinClient(new HttpClient(handler)) { Delay = (_, _) => Task.CompletedTask };
+
+        var ex = await Assert.ThrowsAsync<SimpleFinException>(() => client.GetAccountsAsync(AccessUrl));
+
+        Assert.False(ex.RequiresRelink);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public void TheClientsHandlerLeavesRedirectsToTheClient()
+    {
+        using var handler = Assert.IsType<SocketsHttpHandler>(SimpleFinClient.CreateHandler());
+        Assert.False(handler.AllowAutoRedirect);
+    }
+
+    [Fact]
+    public async Task ATimeoutIsANetworkFailureRatherThanACrash()
+    {
+        var client = new SimpleFinClient(new HttpClient(new StubHttpMessageHandler(HttpStatusCode.OK, "{}")
+        {
+            ThrowOnSend = new TaskCanceledException("timed out", new TimeoutException()),
+        }));
+
+        var ex = await Assert.ThrowsAsync<SimpleFinException>(() => client.GetAccountsAsync(AccessUrl));
+
+        Assert.Equal(SimpleFinFailure.Network, ex.Failure);
+    }
+
+    [Fact]
     public async Task UnparseableBodyDoesNotLeakTheResponseIntoTheErrorMessage()
     {
         var client = new SimpleFinClient(

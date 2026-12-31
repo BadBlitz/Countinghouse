@@ -9,6 +9,7 @@ public enum SimpleFinFailure
     PaymentRequired,
     AuthenticationFailed,
     RateLimited,
+    NotReady,
     TokenAlreadyClaimed,
     InvalidResponse,
     ServerError,
