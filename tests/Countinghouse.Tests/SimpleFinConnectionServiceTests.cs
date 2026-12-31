@@ -143,6 +143,46 @@ public class SimpleFinConnectionServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task RemovingATokenInUseKeepsMappingsAndBalancesAndFlagsTheFeed()
+    {
+        var service = ServiceFor(HttpStatusCode.OK, AccessUrl);
+        var (connectionId, _) = await service.ClaimAsync("Main Bank", ClaimToken);
+        await using (var seed = _db.CreateDbContext())
+        {
+            seed.Accounts.Add(new Account
+            {
+                Name = "Brokerage", AccountType = AccountType.Investment, CurrentBalance = 5000m,
+                SimpleFinConnectionId = connectionId, SimpleFinAccountId = "remote-1",
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await service.RemoveTokenAsync(connectionId!.Value);
+
+        await using var db = _db.CreateDbContext();
+        var connection = db.SimpleFinConnections.Single();
+        Assert.Equal("", connection.EncryptedAccessUrl);
+        Assert.Equal("NeedsRelink", connection.LastSyncStatus);
+        var account = db.Accounts.Single();
+        Assert.Equal("remote-1", account.SimpleFinAccountId);
+        // No register to derive it from, so unmapping would have zeroed it.
+        Assert.Equal(5000m, account.CurrentBalance);
+        Assert.False((await service.GetConnectionsAsync()).Single().HasToken);
+    }
+
+    [Fact]
+    public async Task RemovingATokenNoAccountUsesDeletesTheConnection()
+    {
+        var service = ServiceFor(HttpStatusCode.OK, AccessUrl);
+        var (connectionId, _) = await service.ClaimAsync("Main Bank", ClaimToken);
+
+        await service.RemoveTokenAsync(connectionId!.Value);
+
+        await using var db = _db.CreateDbContext();
+        Assert.Empty(db.SimpleFinConnections);
+    }
+
+    [Fact]
     public async Task MappingTheSameRemoteAccountTwiceIsRefusedWithTheConflictingName()
     {
         var service = ServiceFor(HttpStatusCode.OK, AccessUrl);
